@@ -44,6 +44,9 @@ use crate::{
     validation_status::ValidationStatus,
 };
 
+mod recorded_results;
+use recorded_results::merge_status_codes;
+
 // ── Output types ────────────────────────────────────────────────────────────
 
 /// A `Vec<u8>` that always serializes as a `b64'`-prefixed base64 string.
@@ -532,6 +535,7 @@ impl<'a> CrJsonExporter<'a> {
             let codes = vr.active_manifest().cloned().unwrap_or_default();
             map.insert(active_label.to_string(), (codes, validation_time.clone()));
         }
+        self.add_recorded_results(&mut map, &validation_time);
 
         let Some(deltas) = vr.ingredient_deltas() else {
             return map;
@@ -542,8 +546,8 @@ impl<'a> CrJsonExporter<'a> {
             else {
                 continue;
             };
-            let codes = idv.validation_deltas().clone();
-            map.insert(target_label, (codes, validation_time.clone()));
+            let codes = idv.validation_deltas();
+            merge_status_codes(&mut map, target_label, codes, &validation_time);
         }
         map
     }
