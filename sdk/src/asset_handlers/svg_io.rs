@@ -266,6 +266,10 @@ fn detect_manifest_location(
                     insertion_point = xml_reader.buffer_position();
                 }
             }
+            Ok(Event::Empty(e)) if xml_path.is_empty() && e.name().as_ref() == SVG.as_bytes() => {
+                detected_level = DetectedTagsDepth::Empty;
+                insertion_point = xml_reader.buffer_position();
+            }
             Ok(Event::Text(e)) if is_manifest_path(&xml_path) => {
                 // Reject double payloads which would make hashing ambiguous.
                 if output.is_some() {
@@ -518,6 +522,22 @@ impl C2paWriter for SvgIO {
                 //add metadata & manifest case
                 loop {
                     match reader.read_event_into(&mut buf) {
+                        Ok(Event::Empty(mut e))
+                            if xml_path.is_empty() && e.name().as_ref() == SVG.as_bytes() =>
+                        {
+                            // a self-closing root is opened to hold the manifest
+                            add_c2pa_namespace_if_missing(&mut e);
+                            let end = e.to_end().into_owned();
+                            for event in [
+                                Event::Start(e),
+                                create_manifest_tag(store_bytes, true, METADATA)?,
+                                Event::End(end),
+                            ] {
+                                writer
+                                    .write_event(event)
+                                    .map_err(|_e| Error::XmlWriteError)?;
+                            }
+                        }
                         Ok(Event::Start(mut e)) => {
                             enter_element(&mut xml_path, &mut ns, &e)?;
                             let metadata_qname =
@@ -1066,27 +1086,22 @@ pub mod tests {
     #[test]
     fn test_write_svg_no_meta() {
         let more_data = "some more test data".as_bytes();
-        let source = fixture_path("sample1.svg");
-
-        let mut success = false;
-        if let Ok(temp_dir) = tempdirectory() {
-            let output = temp_dir_path(&temp_dir, "sample1.svg");
-
-            if let Ok(_size) = std::fs::copy(source, &output) {
-                let svg_io = SvgIO::new("svg");
-
-                if let Ok(()) = svg_io.save_c2pa_store(&output, more_data) {
-                    let xml = std::fs::read_to_string(&output).unwrap();
-                    assert_c2pa_namespace_on_svg_root(&xml);
-                    assert_no_c2pa_namespace_on_manifest(&xml);
-                    if let Ok(read_test_data) = svg_io.read_cai_store(&output) {
-                        assert!(vec_compare(more_data, &read_test_data));
-                        success = true;
-                    }
-                }
-            }
+        let source = std::fs::read(fixture_path("sample1.svg")).unwrap();
+        let svg_io = SvgIO::new("svg");
+        for bytes in [
+            source.as_slice(),
+            br#"<svg xmlns="http://www.w3.org/2000/svg"/>"#,
+        ] {
+            let mut input = Cursor::new(bytes);
+            let mut output = Cursor::new(Vec::new());
+            svg_io
+                .write_c2pa(&mut input, &mut output, more_data)
+                .unwrap();
+            let xml = std::str::from_utf8(output.get_ref()).unwrap();
+            assert_c2pa_namespace_on_svg_root(xml);
+            assert_no_c2pa_namespace_on_manifest(xml);
+            assert_eq!(svg_io.read_c2pa(&mut output).unwrap(), more_data);
         }
-        assert!(success)
     }
 
     #[test]
