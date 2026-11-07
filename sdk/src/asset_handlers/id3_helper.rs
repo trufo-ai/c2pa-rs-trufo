@@ -33,6 +33,9 @@ use crate::{
     utils::io_utils::{stream_len, ReaderUtils},
 };
 
+mod read_manifest;
+pub(crate) use read_manifest::read_manifest_from_id3;
+
 // ── Constants ──────────────────────────────────────────────────────────────
 
 pub(crate) const GEOB_FRAME_MIME_TYPE: &str = "application/c2pa";
@@ -107,21 +110,11 @@ pub(crate) fn get_manifest_pos(mut input_stream: &mut dyn ReadSeek) -> Result<Op
     let mut buf = [0u8; 10];
     input_stream.read_exact(&mut buf)?;
     let header = ID3V2Header::parse_from_bytes(&buf)?;
-    input_stream.rewind()?;
-
-    if let Ok(tag) = Tag::read_from2(&mut *input_stream) {
-        let mut manifests = Vec::new();
-        for eo in tag.encapsulated_objects() {
-            if is_c2pa_mime_type(&eo.mime_type) {
-                manifests.push(eo.data.clone());
-            }
-        }
-        if manifests.len() == 1 {
-            input_stream.rewind()?;
-            let tag_bytes = input_stream.read_to_vec(header.map_or(0, |h| h.get_size()) as u64)?;
-            if let Some(pos) = memmem::find(&tag_bytes, &manifests[0]) {
-                return Ok(Some((pos as u64, manifests[0].len() as u32)));
-            }
+    if let Ok(Some(manifest)) = read_manifest_from_id3(input_stream) {
+        input_stream.rewind()?;
+        let tag_bytes = input_stream.read_to_vec(header.map_or(0, |h| h.get_size()) as u64)?;
+        if let Some(pos) = memmem::find(&tag_bytes, &manifest) {
+            return Ok(Some((pos as u64, manifest.len() as u32)));
         }
     }
     Ok(None)
@@ -325,17 +318,6 @@ pub(crate) mod test_helpers {
         h
     }
 
-    /// Serialise `tag` using the `id3` crate then append `payload` verbatim.
-    ///
-    /// Used by both MP3 and FLAC tests to build in-memory streams for
-    /// testing ID3 frame parsing without needing real audio files.
-    pub(crate) fn id3_tag_with_payload(tag: Tag, payload: &[u8]) -> Vec<u8> {
-        let mut buf = Vec::new();
-        tag.write_to(&mut buf, Version::Id3v24).expect("write id3");
-        buf.extend_from_slice(payload);
-        buf
-    }
-
     // ── Shared ID3/CAI read_cai tests ────────────────────────────────────────
 
     /// Any bytes that are neither `"ID3"` nor a format-specific magic word must
@@ -363,44 +345,75 @@ pub(crate) mod test_helpers {
         }
     }
 
-    /// An ID3 tag containing two C2PA GEOB frames must cause `read_cai` to
-    /// return `TooManyManifestStores` (or `Ok` with one payload when the id3
-    /// crate deduplicates frames with the same ID).
-    ///
-    /// `audio_payload` is appended after the ID3 tag so format-specific stream
-    /// validation (e.g. the FLAC `fLaC` check) can be satisfied by the caller.
-    pub(crate) fn run_read_cai_too_many_manifest_stores(
-        handler: &dyn AssetIO,
-        audio_payload: &[u8],
-    ) {
-        let mut tag = Tag::new();
-        for data in [b"first".as_ref(), b"second".as_ref()] {
-            let geob = Frame::with_content(
-                "GEOB",
-                Content::EncapsulatedObject(EncapsulatedObject {
-                    mime_type: super::GEOB_FRAME_MIME_TYPE.to_string(),
-                    filename: super::GEOB_FRAME_FILE_NAME.to_string(),
-                    description: super::GEOB_FRAME_DESCRIPTION.to_string(),
-                    data: data.to_vec(),
-                }),
-            );
-            let _ = tag.add_frame(geob);
-        }
-        let buf = id3_tag_with_payload(tag, audio_payload);
-        let mut cursor = Cursor::new(buf);
-        match handler.get_reader().read_c2pa(&mut cursor) {
-            Err(Error::TooManyManifestStores) => {}
-            Ok(data) => {
-                assert!(
-                    data == b"first" || data == b"second",
-                    "if one GEOB returned, must be first or second; got {:?}",
-                    data
-                );
+    /// Counts original GEOB frames across versions, headers and description collisions.
+    pub(crate) fn run_read_cai_geob_discovery(handler: &dyn AssetIO, audio_payload: &[u8]) {
+        let first = &b"first\xff\xe0"[..];
+        let second = &b"second\xff\0"[..];
+        for version in [Version::Id3v22, Version::Id3v23, Version::Id3v24] {
+            for layout in ["plain", "unsynchronised", "extended"] {
+                if layout == "extended" && version == Version::Id3v22 {
+                    continue;
+                }
+                for (mime, description, data, expected) in [
+                    (super::GEOB_FRAME_MIME_TYPE, "same", second, None),
+                    (super::GEOB_FRAME_MIME_TYPE, "same", first, None),
+                    (super::GEOB_FRAME_MIME_TYPE, "different", second, None),
+                    (super::GEOB_FRAME_MIME_TYPE_DEPRECATED, "same", second, None),
+                    ("text/plain", "same", second, Some(first)),
+                    ("text/plain", "different", second, Some(first)),
+                ] {
+                    let mut body = Vec::new();
+                    for (mime, description, data) in [
+                        (super::GEOB_FRAME_MIME_TYPE, "same", first),
+                        (mime, description, data),
+                    ] {
+                        let frame = Frame::with_content(
+                            "GEOB",
+                            Content::EncapsulatedObject(EncapsulatedObject {
+                                mime_type: mime.to_owned(),
+                                filename: "c2pa".to_owned(),
+                                description: description.to_owned(),
+                                data: data.to_vec(),
+                            }),
+                        );
+                        let mut tag = Tag::new();
+                        tag.add_frame(frame);
+                        let mut encoded = Vec::new();
+                        id3::Encoder::new()
+                            .version(version)
+                            .unsynchronisation(layout == "unsynchronised")
+                            .encode(&tag, &mut encoded)
+                            .unwrap();
+                        // serialize one frame at a time so the test does not merge duplicates
+                        body.extend_from_slice(&encoded[10..]);
+                    }
+                    if layout == "extended" {
+                        let extension = if version == Version::Id3v23 {
+                            &b"\0\0\0\x06\0\0\0\0\0\0"[..]
+                        } else {
+                            &b"\0\0\0\x06\x01\0"[..]
+                        };
+                        body.splice(..0, extension.iter().copied());
+                    }
+                    let mut header = id3_header(version.minor(), body.len() as u32);
+                    header[5] = match layout {
+                        "unsynchronised" => 0x80,
+                        "extended" => 0x40,
+                        _ => 0,
+                    };
+                    let mut bytes = header.to_vec();
+                    bytes.extend_from_slice(&body);
+                    bytes.extend_from_slice(audio_payload);
+                    let result = handler.get_reader().read_c2pa(&mut Cursor::new(bytes));
+                    match expected {
+                        Some(data) => assert_eq!(result.unwrap(), data, "{version:?}/{layout}"),
+                        None => assert!(
+                            matches!(result, Err(Error::TooManyManifestStores)),
+                            "{version:?}/{layout}: {result:?}"
+                        ),
+                    }
+                }
             }
-            other => panic!(
-                "expected TooManyManifestStores or Ok(first|second), got {:?}",
-                other
-            ),
         }
     }
 
