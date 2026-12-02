@@ -561,29 +561,43 @@ impl Pdf {
     /// Adds the `Embedded File Specification` to the PDF document. Returns the [Reference]
     /// to the added `Embedded File Specification`.
     ///
-    /// Sets `Subtype` and `AFRelationship` on this dictionary per C2PA spec §A.4.1: "The
-    /// embedded file specification dictionary shall have a Subtype key whose value is
-    /// `application/c2pa` and an AFRelationship key ... whose value is `C2PA_Manifest`."
+    /// Uses ISO 32000 `/Type /Filespec` and `/AFRelationship /C2PA_Manifest` (C2PA §A.4.1 /
+    /// ISO 32000-2 §7.11.3); the MIME `Subtype` belongs on the embedded file stream dictionary
+    /// rather than the file specification dictionary.
     fn add_embedded_file_specification(&mut self, file_stream_ref: ObjectId) -> ObjectId {
-        let embedded_file_stream = dictionary! {
+        let embedded_file_spec = dictionary! {
             AF_RELATIONSHIP_KEY => Name(C2PA_RELATIONSHIP.into()),
-            SUBTYPE_KEY => C2PA_MIME_TYPE,
             "Desc" => Object::string_literal(CONTENT_CREDS),
             "F" => Object::string_literal(CONTENT_CREDS),
             "EF" => dictionary! {
                 "F" => Reference(file_stream_ref),
+                "UF" => Reference(file_stream_ref),
             },
-            TYPE_KEY => Name("FileSpec".into()),
+            TYPE_KEY => Name("Filespec".into()),
             "UF" => Object::string_literal(CONTENT_CREDS),
         };
 
-        self.document.add_object(embedded_file_stream)
+        self.document.add_object(embedded_file_spec)
     }
 
-    /// Adds the provided `bytes` as a `StreamDictionary` to the PDF document. Returns the
+    /// Adds the provided `bytes` as an `EmbeddedFile` stream to the PDF document. Returns the
     /// [Reference] of the added [Object].
     fn add_c2pa_embedded_file_stream(&mut self, bytes: Vec<u8>) -> ObjectId {
-        let stream = Stream::new(dictionary! {}, bytes);
+        let size = bytes.len() as i64;
+        let mod_date = crate::crypto::internal::time::utc_now()
+            .format("D:%Y%m%d%H%M%SZ")
+            .to_string();
+        let stream = Stream::new(
+            dictionary! {
+                TYPE_KEY => Name("EmbeddedFile".into()),
+                SUBTYPE_KEY => Name(C2PA_MIME_TYPE.into()),
+                "Params" => dictionary! {
+                    "Size" => Object::Integer(size),
+                    "ModDate" => Object::string_literal(mod_date),
+                },
+            },
+            bytes,
+        );
 
         self.document.add_object(stream)
     }
@@ -845,9 +859,9 @@ mod tests {
         assert!(pdf.has_c2pa_manifest());
     }
 
-    // C2PA spec §A.4.1: "The embedded file specification dictionary shall have a
-    // Subtype key whose value is application/c2pa and an AFRelationship key ...
-    // whose value is C2PA_Manifest."
+    // ISO 32000-2 / C2PA §A.4.1: Filespec has /Type /Filespec and /AFRelationship /C2PA_Manifest;
+    // the embedded file stream carries /Type /EmbeddedFile, /Subtype /application#2Fc2pa,
+    // and /Params with /Size and /ModDate.
     #[test]
     #[cfg_attr(
         all(target_arch = "wasm32", not(target_os = "wasi")),
@@ -855,7 +869,8 @@ mod tests {
     )]
     fn test_file_specification_has_spec_required_subtype_and_af_relationship() {
         let mut pdf = Pdf::from_bytes(include_bytes!("../../tests/fixtures/basic.pdf")).unwrap();
-        pdf.write_manifest_as_embedded_file(vec![10u8, 20u8])
+        let payload = vec![10u8, 20u8];
+        pdf.write_manifest_as_embedded_file(payload.clone())
             .unwrap();
 
         let file_spec_ref = pdf.c2pa_file_spec_object_id().unwrap();
@@ -867,9 +882,10 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            file_spec.get(SUBTYPE_KEY).unwrap().as_name().unwrap(),
-            b"application/c2pa"
+            file_spec.get(TYPE_KEY).unwrap().as_name().unwrap(),
+            b"Filespec"
         );
+        assert!(file_spec.get(SUBTYPE_KEY).is_err());
         assert_eq!(
             file_spec
                 .get(AF_RELATIONSHIP_KEY)
@@ -878,6 +894,29 @@ mod tests {
                 .unwrap(),
             C2PA_RELATIONSHIP
         );
+
+        let stream_ref = pdf.c2pa_manifest_stream_object_id().unwrap();
+        let stream = pdf
+            .document
+            .get_object(stream_ref)
+            .unwrap()
+            .as_stream()
+            .unwrap();
+        assert_eq!(
+            stream.dict.get(TYPE_KEY).unwrap().as_name().unwrap(),
+            b"EmbeddedFile"
+        );
+        assert_eq!(
+            stream.dict.get(SUBTYPE_KEY).unwrap().as_name().unwrap(),
+            b"application/c2pa"
+        );
+        let params = stream.dict.get(b"Params").unwrap().as_dict().unwrap();
+        assert_eq!(
+            params.get(b"Size").unwrap().as_i64().unwrap(),
+            payload.len() as i64
+        );
+        let mod_date = params.get(b"ModDate").unwrap().as_str().unwrap();
+        assert!(mod_date.starts_with(b"D:") && mod_date.ends_with(b"Z"));
     }
 
     // A manifest recorded via a compressed xref entry (stored inside an
