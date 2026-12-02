@@ -1313,6 +1313,20 @@ impl Builder {
                 .ok_or(Error::IngredientNotFound);
         }
 
+        // A `manifest_data` reference names a manifest store kept outside the stream (a remote
+        // or sidecar manifest) that the caller added as a builder resource. Hand it to the
+        // ingredient so that it is validated against the stream as an embedded store would be.
+        if ingredient.manifest_data().is_none() {
+            let identifier = ingredient
+                .manifest_data_ref()
+                .map(|data_ref| data_ref.identifier.clone());
+            if let Some(identifier) = identifier {
+                if let Ok(manifest_data) = self.resources.get(&identifier) {
+                    ingredient.set_manifest_data(manifest_data.into_owned())?;
+                }
+            }
+        }
+
         let ingredient = if _sync {
             ingredient.with_stream(format, stream, &self.context)?
         } else {
@@ -1394,15 +1408,18 @@ impl Builder {
             let mut file = zip
                 .by_index(i)
                 .map_err(|e| Error::OtherError(Box::new(e)))?;
+            let file_name = file
+                .name()
+                .map_err(|e| Error::OtherError(Box::new(e)))?
+                .into_owned();
 
-            if file.name().starts_with("resources/") && file.name() != "resources/" {
+            if file_name.starts_with("resources/") && file_name != "resources/" {
                 // Validate the full path from the archive to prevent path traversal
-                let _sanitized_path = sanitize_archive_path(file.name())?;
+                let _sanitized_path = sanitize_archive_path(&file_name)?;
 
                 let mut data = Vec::new();
                 file.read_to_end(&mut data)?;
-                let id = file
-                    .name()
+                let id = file_name
                     .split('/')
                     .nth(1)
                     .ok_or(Error::BadParam("Invalid resource path".to_string()))?;
@@ -1416,14 +1433,13 @@ impl Builder {
 
             // Load the c2pa_manifests.
             // Adds the manifest data to any ingredient that has a matching active_manfiest label.
-            if file.name().starts_with("manifests/") && file.name() != "manifests/" {
+            if file_name.starts_with("manifests/") && file_name != "manifests/" {
                 // Validate the full path from the archive to prevent path traversal
-                let _sanitized_path = sanitize_archive_path(file.name())?;
+                let _sanitized_path = sanitize_archive_path(&file_name)?;
 
                 let mut data = Vec::new();
                 file.read_to_end(&mut data)?;
-                let manifest_label = file
-                    .name()
+                let manifest_label = file_name
                     .split('/')
                     .nth(1)
                     .ok_or(Error::BadParam("Invalid manifest path".to_string()))?;
@@ -1443,20 +1459,19 @@ impl Builder {
 
             // Keep this for temporary unstable api support (un-versioned).
             // Earlier method used numbered library folders instead of manifests.
-            if file.name().starts_with("ingredients/") && file.name() != "ingredients/" {
+            if file_name.starts_with("ingredients/") && file_name != "ingredients/" {
                 // Validate the full path from the archive to prevent path traversal
-                let _sanitized_path = sanitize_archive_path(file.name())?;
+                let _sanitized_path = sanitize_archive_path(&file_name)?;
 
                 let mut data = Vec::new();
                 file.read_to_end(&mut data)?;
-                let index: usize = file
-                    .name()
+                let index: usize = file_name
                     .split('/')
                     .nth(1)
                     .ok_or_else(|| Error::BadParam("Invalid ingredient path".to_string()))?
                     .parse::<usize>()
                     .map_err(|_| Error::BadParam("Invalid ingredient path".to_string()))?;
-                let id = file.name().split('/').nth(2).unwrap_or_default();
+                let id = file_name.split('/').nth(2).unwrap_or_default();
 
                 // Sanitize id to prevent path traversal via stored key
                 let sanitized_id = if !id.is_empty() {
@@ -6837,10 +6852,22 @@ mod tests {
             )
             .unwrap();
 
-        builder
+        let ingredient = builder
             .add_ingredient_from_stream_async(parent_json, "image/jpeg", &mut cloud_image)
             .await
             .unwrap();
+
+        // the cloud manifest is validated against the stream, not recorded as inaccessible
+        let validation_results = ingredient.validation_results().unwrap();
+        let active_manifest = validation_results.active_manifest().unwrap();
+        assert!(!active_manifest
+            .failure()
+            .iter()
+            .any(|status| status.code() == crate::validation_status::MANIFEST_INACCESSIBLE));
+        assert!(active_manifest
+            .success()
+            .iter()
+            .any(|status| status.code() == crate::validation_status::ASSERTION_DATAHASH_MATCH));
 
         builder
             .add_assertion("org.test.assertion", &"assertion".to_string())
