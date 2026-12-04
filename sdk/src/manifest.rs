@@ -706,6 +706,8 @@ impl Manifest {
                 cert_serial_number: signature_info.cert_serial_number.map(|s| s.to_string()),
                 cert_chain: String::from_utf8(signature_info.cert_chain)
                     .map_err(|_e| Error::CoseInvalidCert)?,
+                tsa_cert_chain: String::from_utf8(signature_info.tsa_cert_chain)
+                    .map_err(|_e| Error::CoseInvalidCert)?,
                 revocation_status: signature_info.revocation_status,
             }),
             None => None,
@@ -755,6 +757,14 @@ pub struct SignatureInfo {
     /// The cert chain for this claim.
     #[serde(skip)] // don't serialize this, let someone ask for it
     pub cert_chain: String,
+
+    /// The time-stamp authority's cert chain (PEM, leaf first), extracted from the single signer
+    /// of the claim signature's first time-stamp token. Evidence about the time-stamp, not a
+    /// statement that the token verified; empty when no chain is available on this path
+    /// (an identity assertion's report always leaves it empty) or the token has more than one
+    /// signer.
+    #[serde(skip)] // don't serialize this, let someone ask for it
+    pub tsa_cert_chain: String,
 }
 
 impl SignatureInfo {

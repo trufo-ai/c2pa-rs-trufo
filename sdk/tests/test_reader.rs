@@ -18,6 +18,7 @@ use c2pa_macros::c2pa_test_async;
 use common::{assert_err, compare_to_known_good, fixture_stream};
 #[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
 use wasm_bindgen_test::wasm_bindgen_test;
+use x509_parser::pem::Pem;
 #[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
 
@@ -41,6 +42,19 @@ fn test_reader_no_jumbf() -> Result<()> {
 fn test_reader_ca_jpg() -> Result<()> {
     let (format, mut stream) = fixture_stream("CA.jpg")?;
     let reader = Reader::default().with_stream(&format, &mut stream)?;
+
+    // the TSA chain is exposed leaf first, and like cert_chain is not serialized
+    let signature_info = reader.active_manifest().unwrap().signature_info().unwrap();
+    let pems: Vec<Pem> = Pem::iter_from_buffer(signature_info.tsa_cert_chain.as_bytes())
+        .map(|pem| pem.unwrap())
+        .collect();
+    let certs: Vec<_> = pems.iter().map(|pem| pem.parse_x509().unwrap()).collect();
+    assert_eq!(certs.len(), 3);
+    assert!(certs
+        .windows(2)
+        .all(|pair| pair[0].issuer() == pair[1].subject()));
+    assert!(!reader.json().contains("tsa_cert_chain"));
+
     compare_to_known_good(&reader, "CA.json")
 }
 

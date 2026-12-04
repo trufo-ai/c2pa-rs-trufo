@@ -45,6 +45,12 @@ pub struct CertificateInfo {
     /// Certificate chain used to validate the signature
     pub cert_chain: Vec<u8>,
 
+    /// Certificate chain of the time-stamp authority (PEM, leaf first), extracted from the single
+    /// signer of the signature's first time-stamp token. Evidence about the time-stamp, not a
+    /// statement that the token verified; empty when no chain is available or the token has more
+    /// than one signer.
+    pub tsa_cert_chain: Vec<u8>,
+
     /// Signature revocation status
     ///
     /// TO REVIEW: What does this `bool` mean?
