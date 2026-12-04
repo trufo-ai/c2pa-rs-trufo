@@ -133,7 +133,7 @@ fn rsa_pss_profiles_with_rsa_encryption_spki_and_legacy_pkcs1_verify() {
         let (result, log) = verify(token);
         assert!(result.is_ok(), "{result:?}: {log:?}");
         assert!(log.has_status(TIMESTAMP_VALIDATED));
-        assert!(log.has_status(TIMESTAMP_TRUSTED));
+        assert!(!log.has_status(TIMESTAMP_TRUSTED));
         assert!(!log.has_status(TIMESTAMP_UNTRUSTED));
 
         if token != PKCS1 {

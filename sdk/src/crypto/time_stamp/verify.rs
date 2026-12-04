@@ -703,13 +703,7 @@ pub fn verify_time_stamp(
             }
         } else {
             // this is the 1.x backward compatibility case, since there were no trust lists for timestamps
-            log_item!(
-                "",
-                format!("legacy timestamp cert trusted: {}", &common_name),
-                "verify_time_stamp"
-            )
-            .validation_status(TIMESTAMP_TRUSTED)
-            .success(&mut current_validation_log);
+            // no trust check ran, so timeStamp.trusted (the TSA was anchored) is not logged
 
             // If we find a valid value, we're done.
             validation_log.append(&current_validation_log);
@@ -1724,7 +1718,7 @@ pub(crate) mod message_imprint_regression {
                     1_577_836_800
                 );
                 assert!(log.has_status(TIMESTAMP_VALIDATED));
-                assert!(log.has_status(TIMESTAMP_TRUSTED));
+                assert!(!log.has_status(TIMESTAMP_TRUSTED));
             }
         }
     }
@@ -1756,7 +1750,7 @@ pub(crate) mod message_imprint_regression {
                 "{name}"
             );
             assert!(log.has_status(TIMESTAMP_VALIDATED), "{name}");
-            assert!(log.has_status(TIMESTAMP_TRUSTED), "{name}");
+            assert!(!log.has_status(TIMESTAMP_TRUSTED), "{name}");
         }
     }
 
