@@ -218,6 +218,11 @@ impl ToCredentialSummary for X509SignatureInfo {
 pub struct X509SignatureReport {
     pub signer_payload: SignerPayload,
     pub signature_info: crate::SignatureInfo,
+
+    /// The identity signer's certificate chain (PEM, leaf first): the same chain as
+    /// `signature_info.cert_chain`, which is not serialized. Evidence only; validation is
+    /// unchanged.
+    pub cert_chain_pem: String,
 }
 
 impl X509SignatureReport {
@@ -239,6 +244,8 @@ impl X509SignatureReport {
                     .unwrap_or_default(),
                 revocation_status: info.cert_info.revocation_status,
             },
+            cert_chain_pem: String::from_utf8(info.cert_info.cert_chain.to_vec())
+                .unwrap_or_default(),
         }
     }
 }
@@ -569,7 +576,7 @@ mod tests {
             trust_uri: Some("https://c2pa-rs/test_cawg_allowed_list".to_string()),
             trust_kind: crate::settings::TrustListKind::CAWG,
             trust_config: None,
-            allowed_list: Some(String::from_utf8(cawg_cert_chain).unwrap()),
+            allowed_list: Some(String::from_utf8(cawg_cert_chain.clone()).unwrap()),
             trusted_ica_issuers: None,
         });
         let context = Context::new()
@@ -601,6 +608,13 @@ mod tests {
             trusted.explanation().unwrap_or(""),
             "signing certificate trusted"
         );
+
+        // the decoded report carries the full chain (re-encoded from DER, so compared trimmed)
+        let manifest = reader.active_manifest().unwrap();
+        let report: serde_json::Value = manifest.find_assertion("cawg.identity").unwrap();
+        let input_pem = String::from_utf8(cawg_cert_chain).unwrap();
+        let report_pem = report["cert_chain_pem"].as_str().unwrap();
+        assert_eq!(report_pem.trim_end(), input_pem.trim_end());
     }
 
     /// Reads `asset` with a single trust anchor whose PEM is the CA of the
