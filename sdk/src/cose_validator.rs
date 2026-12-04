@@ -261,8 +261,13 @@ pub mod tests {
 
     use super::*;
     use crate::{
-        settings::Settings, status_tracker::StatusTracker, utils::test_signer::test_signer, Signer,
-        SigningAlg,
+        jumbf_io::load_jumbf_from_memory,
+        settings::Settings,
+        status_tracker::StatusTracker,
+        store::Store,
+        utils::test_signer::test_signer,
+        validation_status::{TIMESTAMP_TRUSTED, TIMESTAMP_VALIDATED},
+        Context, Signer, SigningAlg,
     };
 
     #[test]
@@ -295,6 +300,29 @@ pub mod tests {
 
         assert_eq!(signing_time, None);
     }
+
+    #[test]
+    fn test_timestamp_not_trusted_without_trust_check() {
+        let mut validation_log = StatusTracker::default();
+
+        let jumbf =
+            load_jumbf_from_memory("image/jpeg", include_bytes!("../tests/fixtures/CA.jpg"))
+                .unwrap();
+        let store =
+            Store::from_jumbf_with_context(&jumbf, &mut validation_log, &Context::new()).unwrap();
+        let claim = store.provenance_claim().unwrap();
+        let claim_bytes = claim.data().unwrap();
+        let cose_sign1 =
+            parse_cose_sign1(claim.signature_val(), &claim_bytes, &mut validation_log).unwrap();
+
+        let ctp = CertificateTrustPolicy::default();
+        validate_cose_tst_info(&cose_sign1, &claim_bytes, &ctp, &mut validation_log, false)
+            .unwrap();
+
+        assert!(validation_log.has_status(TIMESTAMP_VALIDATED));
+        assert!(!validation_log.has_status(TIMESTAMP_TRUSTED));
+    }
+
     #[test]
     fn test_stapled_ocsp() {
         use c2pa_raw_crypto::{signer_from_private_key, RawSigner};
