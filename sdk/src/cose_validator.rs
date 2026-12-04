@@ -24,9 +24,11 @@ use crate::{
         base64,
         cose::{
             cert_chain_from_sign1, parse_cose_sign1, signing_alg_from_sign1,
-            signing_time_from_sign1, signing_time_from_sign1_async, validate_cose_tst_info,
-            validate_cose_tst_info_async, CertificateInfo, CertificateTrustPolicy, Verifier,
+            signing_time_from_sign1, signing_time_from_sign1_async,
+            timestamp_token_bytes_from_sign1, validate_cose_tst_info, validate_cose_tst_info_async,
+            CertificateInfo, CertificateTrustPolicy, Verifier,
         },
+        time_stamp::tsa_cert_chain_der_from_token,
     },
     error::{Error, Result},
     settings::Settings,
@@ -231,6 +233,15 @@ pub(crate) fn get_signing_info(
         Err(e) => Err(e.into()),
     };
 
+    // extracted from the time-stamp token, not a result of verifying it
+    let tsa_certs = sign1
+        .as_ref()
+        .ok()
+        .and_then(timestamp_token_bytes_from_sign1)
+        .and_then(|token| tsa_cert_chain_der_from_token(&token).ok())
+        .and_then(|chain| dump_cert_chain(&chain).ok())
+        .unwrap_or_default();
+
     let certs = match sign1 {
         Ok(s) => match cert_chain_from_sign1(&s) {
             Ok(c) => dump_cert_chain(&c).unwrap_or_default(),
@@ -245,6 +256,7 @@ pub(crate) fn get_signing_info(
         alg,
         validated: false,
         cert_chain: certs,
+        tsa_cert_chain: tsa_certs,
         cert_serial_number,
         revocation_status: None,
         iat: None,
@@ -299,12 +311,14 @@ pub mod tests {
         );
 
         assert_eq!(signing_time, None);
+
+        let signing_info = get_signing_info(&cose_bytes, &claim_bytes, &mut validation_log, false);
+        assert!(signing_info.tsa_cert_chain.is_empty());
     }
 
-    #[test]
-    fn test_timestamp_not_trusted_without_trust_check() {
+    // the claim signature of CA.jpg's active manifest, and the claim bytes it signs
+    fn ca_jpg_sign1() -> (CoseSign1, Vec<u8>) {
         let mut validation_log = StatusTracker::default();
-
         let jumbf =
             load_jumbf_from_memory("image/jpeg", include_bytes!("../tests/fixtures/CA.jpg"))
                 .unwrap();
@@ -314,13 +328,42 @@ pub mod tests {
         let claim_bytes = claim.data().unwrap();
         let cose_sign1 =
             parse_cose_sign1(claim.signature_val(), &claim_bytes, &mut validation_log).unwrap();
+        (cose_sign1, claim_bytes)
+    }
 
+    #[test]
+    fn test_timestamp_not_trusted_without_trust_check() {
+        let (cose_sign1, claim_bytes) = ca_jpg_sign1();
+
+        let mut validation_log = StatusTracker::default();
         let ctp = CertificateTrustPolicy::default();
         validate_cose_tst_info(&cose_sign1, &claim_bytes, &ctp, &mut validation_log, false)
             .unwrap();
 
         assert!(validation_log.has_status(TIMESTAMP_VALIDATED));
         assert!(!validation_log.has_status(TIMESTAMP_TRUSTED));
+    }
+
+    #[test]
+    fn test_tsa_cert_chain_withheld_for_multiple_signers() {
+        let (cose_sign1, _) = ca_jpg_sign1();
+
+        // the same token with its signer listed twice
+        let token = timestamp_token_bytes_from_sign1(&cose_sign1).unwrap();
+        let response: Vec<rasn::types::Any> = rasn::der::decode(&token).unwrap();
+        let mut content_info: rasn_cms::ContentInfo =
+            rasn::der::decode(response[1].as_bytes()).unwrap();
+        let mut signed_data: rasn_cms::SignedData =
+            rasn::der::decode(content_info.content.as_bytes()).unwrap();
+        signed_data
+            .signer_infos
+            .insert(signed_data.signer_infos.to_vec()[0].clone());
+        content_info.content = rasn::types::Any::new(rasn::der::encode(&signed_data).unwrap());
+        let token_two_signers = rasn::der::encode(&content_info).unwrap();
+        assert_eq!(tsa_cert_chain_der_from_token(&token).unwrap().len(), 3);
+        assert!(tsa_cert_chain_der_from_token(&token_two_signers)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

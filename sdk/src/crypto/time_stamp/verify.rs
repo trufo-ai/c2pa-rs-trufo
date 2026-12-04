@@ -569,9 +569,15 @@ pub fn verify_time_stamp(
     Err(last_err)
 }
 
-/// Extract the TSA signer certificate (DER) from an RFC 3161 timestamp token.
-/// Does not verify the token; only parses it and returns the first signer's certificate.
-pub fn tsa_signer_cert_der_from_token(ts: &[u8]) -> Result<Option<Vec<u8>>, TimeStampError> {
+// the token's certificates (DER), the position of its first signer's certificate among them,
+// and how many signers the token has
+struct TokenSignerCerts {
+    cert_ders: Vec<Vec<u8>>,
+    signer_cert_pos: usize,
+    signer_count: usize,
+}
+
+fn signer_certs_from_token(ts: &[u8]) -> Result<Option<TokenSignerCerts>, TimeStampError> {
     let Some(sd) = signed_data_from_time_stamp_response(ts)? else {
         return Ok(None);
     };
@@ -594,10 +600,11 @@ pub fn tsa_signer_cert_der_from_token(ts: &[u8]) -> Result<Option<Vec<u8>>, Time
             "time stamp certificate could not be processed".to_string(),
         ));
     }
-    let Some(signer_info) = sd.signer_infos.to_vec().into_iter().next() else {
+    let signer_infos = sd.signer_infos.to_vec();
+    let Some(signer_info) = signer_infos.first() else {
         return Ok(None);
     };
-    let Some(cert_pos) = certs_vec.iter().position(|cc| {
+    let Some(signer_cert_pos) = certs_vec.iter().position(|cc| {
         let c = match cc {
             CertificateChoices::Certificate(c) => c,
             _ => return false,
@@ -625,7 +632,31 @@ pub fn tsa_signer_cert_der_from_token(ts: &[u8]) -> Result<Option<Vec<u8>>, Time
     }) else {
         return Ok(None);
     };
-    Ok(Some(cert_ders[cert_pos].clone()))
+    Ok(Some(TokenSignerCerts {
+        cert_ders,
+        signer_cert_pos,
+        signer_count: signer_infos.len(),
+    }))
+}
+
+/// Extract the TSA signer certificate (DER) from an RFC 3161 timestamp token.
+/// Does not verify the token; only parses it and returns the first signer's certificate.
+pub fn tsa_signer_cert_der_from_token(ts: &[u8]) -> Result<Option<Vec<u8>>, TimeStampError> {
+    Ok(signer_certs_from_token(ts)?.map(|certs| certs.cert_ders[certs.signer_cert_pos].clone()))
+}
+
+/// Extract the TSA certificate chain (DER, leaf first) from an RFC 3161 timestamp token.
+/// Does not verify the token; only parses it and orders the token's single signer's chain as
+/// [`verify_time_stamp`] does. Empty when the token carries no certificate for its signer, or
+/// has more than one signer (the chain could not be tied to the one verification accepts).
+/// A token whose certificate set cannot be decoded is an error, not an empty chain.
+pub fn tsa_cert_chain_der_from_token(ts: &[u8]) -> Result<Vec<Vec<u8>>, TimeStampError> {
+    match signer_certs_from_token(ts)? {
+        Some(certs) if certs.signer_count == 1 => {
+            order_certificates_leaf_to_root(&certs.cert_ders, certs.signer_cert_pos)
+        }
+        _ => Ok(Vec::new()),
+    }
 }
 
 fn generalized_time_to_datetime<T: Into<DateTime<Utc>>>(gt: T) -> DateTime<Utc> {
