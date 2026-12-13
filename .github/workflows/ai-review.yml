@@ -1,0 +1,125 @@
+name: ai-review
+
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review]
+
+jobs:
+  review:
+    # same-repository pull requests only, as the action skips forks by default
+    if: github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: ai-review-pr-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    # pull-requests: write is for the workflow-owned summary comment; Claude itself gets no GitHub tools
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+    env:
+      DIFF_LIMIT_BYTES: "40000"
+      BODY_LIMIT_BYTES: "4000"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Prepare pull request diff
+        id: diff
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          git diff --no-color --no-ext-diff --no-textconv "$BASE_SHA...$HEAD_SHA" > "$RUNNER_TEMP/pr.diff"
+          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.txt"
+          truncated=false
+          if [ "$(wc -c < "$RUNNER_TEMP/pr.diff")" -gt "$DIFF_LIMIT_BYTES" ]; then
+            truncated=true
+          fi
+          delimiter="EOF_$(openssl rand -hex 16)"
+          {
+            echo "truncated=$truncated"
+            echo "diff<<$delimiter"
+            head -c "$DIFF_LIMIT_BYTES" "$RUNNER_TEMP/pr.diff"
+            echo
+            echo "$delimiter"
+            echo "body<<$delimiter"
+            head -c "$BODY_LIMIT_BYTES" "$RUNNER_TEMP/pr-body.txt"
+            echo
+            echo "$delimiter"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Review pull request with Claude
+        id: review
+        timeout-minutes: 10
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          allowed_bots: "dependabot[bot]"
+          prompt: |
+            Review the pull request below for correctness bugs, security issues and clear mistakes
+            that the diff introduces. No style, naming or formatting nits. Use only the title,
+            description and diff given here; you have no tools. Keep each finding to one short sentence.
+            Return an empty findings list if there are none.
+
+            The description is cut to ${{ env.BODY_LIMIT_BYTES }} bytes and the diff to ${{ env.DIFF_LIMIT_BYTES }} bytes.
+            Diff truncated: ${{ steps.diff.outputs.truncated }}.
+
+            <title>
+            ${{ github.event.pull_request.title }}
+            </title>
+
+            <description>
+            ${{ steps.diff.outputs.body }}
+            </description>
+
+            <diff base="${{ github.event.pull_request.base.sha }}" head="${{ github.event.pull_request.head.sha }}">
+            ${{ steps.diff.outputs.diff }}
+            </diff>
+          claude_args: |
+            --model claude-sonnet-5-5
+            --max-turns 4
+            --permission-mode default
+            --setting-sources user
+            --disallowedTools "Bash,Bash(gh pr review:*),Bash(gh pr merge:*),Bash(git push:*),Edit,Write,Read,Glob,Grep"
+            --json-schema '{"type":"object","properties":{"findings":{"type":"array","maxItems":50,"items":{"type":"object","properties":{"file":{"type":"string","maxLength":200},"line":{"type":"integer"},"severity":{"type":"string","enum":["high","medium","low"]},"summary":{"type":"string","maxLength":300}},"required":["file","severity","summary"],"additionalProperties":false}}},"required":["findings"],"additionalProperties":false}'
+
+      - name: Post review comment
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          TRUNCATED: ${{ steps.diff.outputs.truncated }}
+          REVIEW_OUTCOME: ${{ steps.review.outcome }}
+          REVIEW_OUTPUT: ${{ steps.review.outputs.structured_output }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          body="$RUNNER_TEMP/ai-review-comment.md"
+          findings="$RUNNER_TEMP/ai-review-findings.md"
+          status=0
+          if ! { [ "$REVIEW_OUTCOME" = success ] && [ -n "$REVIEW_OUTPUT" ] && jq -er '
+            if (.findings | type) != "array" then error("findings is not an array")
+            elif (.findings | length) == 0 then "No issues found."
+            else .findings[] | "- **\(.severity)** `\(.file)\(if .line then ":\(.line)" else "" end)`: \(.summary)"
+            end' <<< "$REVIEW_OUTPUT" > "$findings"; }; then
+            echo "Review did not complete: $RUN_URL" > "$findings"
+            status=1
+          fi
+          {
+            printf '%s\n' '**Automated AI review (Claude)**' "Reviewed commit: $HEAD_SHA" ''
+            if [ "$status" = 0 ] && [ "$TRUNCATED" = true ]; then
+              printf '%s\n' "The diff exceeded $DIFF_LIMIT_BYTES bytes; only its first $DIFF_LIMIT_BYTES bytes were reviewed." ''
+            fi
+            cat "$findings"
+          } > "$body"
+          gh pr comment "$PR_NUMBER" --repo "$REPO" --body-file "$body" || exit 1
+          exit "$status"
