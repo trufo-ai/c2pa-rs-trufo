@@ -552,7 +552,8 @@ pub struct Core {
     /// See more information in the spec here:
     /// [Compressed manifests - C2PA Technical Specification](https://spec.c2pa.org/specifications/specifications/2.3/specs/C2PA_Specification.html#_compressed_boxes)
     pub prefer_compress_manifests: bool,
-    /// Maximum size in megabytes of a Brotli-decompressed JUMBF manifest.
+    /// Maximum total size in megabytes of the Brotli-decompressed JUMBF manifests
+    /// of a manifest store, or of all the ingredients of a claim.
     /// Limits memory consumption from decompression bomb attacks.
     ///
     /// The default is 32 MB.

@@ -12,6 +12,8 @@
 // each license.
 
 mod invalid_claim;
+mod read_limits;
+pub(crate) use read_limits::ReadLimits;
 mod store_core;
 mod store_io;
 mod store_signature;

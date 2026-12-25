@@ -49,6 +49,7 @@ use crate::{
     },
     salt::{DefaultSalt, SaltGenerator},
     settings::MAX_ASSERTIONS,
+    store::ReadLimits,
     utils::{
         hash_utils::{hash_by_alg, vec_compare},
         json_b64::cbor_to_json_b64,
@@ -114,6 +115,9 @@ pub struct Claim {
 
     // true if manifest is or will be stored compressed
     compressed: bool,
+
+    // what further ingredients may take up, None before the first one
+    pub(crate) read_limits: Option<ReadLimits>,
 
     pub title: Option<String>, // title for this claim, generally the name of the containing asset
 
@@ -302,6 +306,7 @@ impl Claim {
             update_manifest: false,
             is_c2md: false,
             compressed: false,
+            read_limits: None,
             data_boxes: Vec::new(),
             metadata: None,
             claim_version,
@@ -404,6 +409,7 @@ impl Claim {
             update_manifest: false,
             is_c2md: false,
             compressed: false,
+            read_limits: None,
             data_boxes: Vec::new(),
             metadata: None,
             claim_version,
@@ -519,6 +525,7 @@ impl Claim {
                 update_manifest: false,
                 is_c2md: false,
                 compressed: false,
+                read_limits: None,
                 title,
                 format: Some(format),
                 instance_id,
@@ -603,6 +610,7 @@ impl Claim {
                 update_manifest: false,
                 is_c2md: false,
                 compressed: false,
+                read_limits: None,
                 title,
                 format: None,
                 instance_id,

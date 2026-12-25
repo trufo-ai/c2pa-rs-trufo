@@ -1529,17 +1529,20 @@ impl CAIManifest {
         }
     }
 
-    pub fn from(sbox: &JUMBFSuperBox, max_manifest_size: usize) -> JumbfParseResult<Self> {
+    /// `max_unpacked_size` is reduced by what a compressed manifest unpacks to.
+    pub fn from(sbox: &JUMBFSuperBox, max_unpacked_size: &mut usize) -> JumbfParseResult<Self> {
         let mut compressed_store = false;
 
         // decompress brotli box if available
         let store_box = if let Some(compressed_manifest) = sbox.data_box_as_brotli_box(0) {
-            let mut bounded_writer = BoundedVecWriter::new(max_manifest_size)
+            let mut bounded_writer = BoundedVecWriter::new(*max_unpacked_size)
                 .map_err(|e| JumbfParseError::IoError(IoError::other(e.to_string())))?;
             let mut compressed_stream = Cursor::new(compressed_manifest.data());
             brotli::BrotliDecompress(&mut compressed_stream, &mut bounded_writer)?;
 
-            let mut decompressed_stream = Cursor::new(bounded_writer.into_inner());
+            let decompressed_manifest = bounded_writer.into_inner();
+            *max_unpacked_size -= decompressed_manifest.len();
+            let mut decompressed_stream = Cursor::new(decompressed_manifest);
 
             compressed_store = true;
             BoxReader::read_super_box(&mut decompressed_stream)?
@@ -3391,7 +3394,7 @@ pub mod tests {
     fn test_caimanifest_from_rejects_bomb_above_cap() {
         use brotli::enc::BrotliEncoderParams;
 
-        let cap = 1024 * 1024; // 1 MiB
+        let mut cap = 1024 * 1024; // 1 MiB
         let payload = vec![0u8; cap + 1];
         let mut compressed = Vec::new();
         brotli::BrotliCompress(
@@ -3406,7 +3409,7 @@ pub mod tests {
         sbox.add_data_box(Box::new(brotli_box));
 
         assert!(matches!(
-            CAIManifest::from(&sbox, cap),
+            CAIManifest::from(&sbox, &mut cap),
             Err(JumbfParseError::IoError(_))
         ));
     }

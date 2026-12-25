@@ -1536,28 +1536,35 @@ fn test_unsupported_type_without_external_manifest() {
     assert!(!report.logged_items().is_empty());
 }
 
-fn make_brotli_bomb_jumbf(decompressed_size: usize) -> Vec<u8> {
+// a store with one compressed manifest for each size, of a type that readers ignore
+fn make_compressed_jumbf(decompressed_sizes: &[usize]) -> Vec<u8> {
     use brotli::enc::BrotliEncoderParams;
 
     use crate::jumbf::boxes::{
-        BMFFBox, Cai, JUMBFBrotliContentBox, JUMBFSuperBox, CAI_MANIFEST_UUID,
+        BMFFBox, Cai, JUMBFBrotliContentBox, JUMBFPaddingContentBox, JUMBFSuperBox,
+        CAI_MANIFEST_UUID,
     };
 
-    let payload = vec![0u8; decompressed_size];
-    let mut compressed = Vec::new();
-    brotli::BrotliCompress(
-        &mut Cursor::new(payload.as_slice()),
-        &mut compressed,
-        &BrotliEncoderParams::default(),
-    )
-    .expect("brotli compress");
-
-    let brotli_box = JUMBFBrotliContentBox::new(compressed);
-    let mut manifest_sbox = JUMBFSuperBox::new("test.manifest", Some(CAI_MANIFEST_UUID));
-    manifest_sbox.add_data_box(Box::new(brotli_box));
-
     let mut cai = Cai::new();
-    cai.add_box(Box::new(manifest_sbox));
+    for size in decompressed_sizes {
+        let mut payload = Vec::new();
+        let mut unknown_sbox = JUMBFSuperBox::new("test.unknown", None);
+        unknown_sbox.add_data_box(Box::new(JUMBFPaddingContentBox::new(*size)));
+        unknown_sbox.write_box(&mut payload).unwrap();
+
+        let mut compressed = Vec::new();
+        brotli::BrotliCompress(
+            &mut Cursor::new(payload.as_slice()),
+            &mut compressed,
+            &BrotliEncoderParams::default(),
+        )
+        .expect("brotli compress");
+
+        let brotli_box = JUMBFBrotliContentBox::new(compressed);
+        let mut manifest_sbox = JUMBFSuperBox::new("test.manifest", Some(CAI_MANIFEST_UUID));
+        manifest_sbox.add_data_box(Box::new(brotli_box));
+        cai.add_box(Box::new(manifest_sbox));
+    }
 
     let mut bytes = Vec::new();
     cai.super_box()
@@ -1573,7 +1580,7 @@ fn test_from_jumbf_rejects_brotli_bomb_via_thread_local() {
         .unwrap();
     let context = Context::new().with_settings(settings).unwrap();
     let result = Store::from_jumbf_with_context(
-        &make_brotli_bomb_jumbf(2 * 1024 * 1024),
+        &make_compressed_jumbf(&[2 * 1024 * 1024]),
         &mut StatusTracker::default(),
         &context,
     );
@@ -1587,13 +1594,20 @@ fn test_from_jumbf_with_context_rejects_brotli_bomb() {
         .unwrap();
     let context = Context::new().with_settings(settings).unwrap();
 
-    let result = Store::from_jumbf_with_context(
-        &make_brotli_bomb_jumbf(2 * 1024 * 1024),
-        &mut StatusTracker::default(),
-        &context,
-    );
+    // the limit is on all the manifests of a store together
+    for (sizes, accepted) in [
+        (vec![2 * 1024 * 1024], false),
+        (vec![500 * 1024; 2], true),
+        (vec![500 * 1024; 3], false),
+    ] {
+        let result = Store::from_jumbf_with_context(
+            &make_compressed_jumbf(&sizes),
+            &mut StatusTracker::default(),
+            &context,
+        );
 
-    assert!(result.is_err());
+        assert_eq!(result.is_ok(), accepted, "{sizes:?}");
+    }
 }
 
 #[test]
@@ -2974,8 +2988,9 @@ fn test_ingredient_labels_versioned_on_conflict() {
             Claim::new_with_user_guid("ingredient label conflict test", shared_label, 2).unwrap();
         claim.add_claim_generator_info(ClaimGeneratorInfo::new("conflict_test"));
         claim
-            .add_databox("text/plain", variant.as_bytes().to_vec(), None)
+            .add_databox("text/plain", variant.repeat(50_000).into_bytes(), None)
             .unwrap();
+        claim.set_compressed_manifest(true);
         let actions = Actions::new()
             .add_action(Action::new("c2pa.created").set_source_type(DigitalSourceType::Empty));
         claim.add_assertion(&actions).unwrap();
@@ -3022,6 +3037,16 @@ fn test_ingredient_labels_versioned_on_conflict() {
         has(&format!("{shared_label}::2_1")),
         "second conflict should relabel to version 2, got: {keys:?}"
     );
+
+    // The ingredients of a claim share the limit on what compressed manifests unpack to.
+    let settings = Settings::default()
+        .with_value("core.max_decompressed_manifest_size_in_mb", 1usize)
+        .unwrap();
+    let context = Context::new().with_settings(settings).unwrap();
+    let mut claim = Claim::new("ingredient size limit test", Some("c2pa-rs-sdk-test"), 2);
+    Store::load_ingredient_to_claim(&mut claim, &bytes_a, None, &context).unwrap();
+    Store::load_ingredient_to_claim(&mut claim, &bytes_b, None, &context).unwrap();
+    assert!(Store::load_ingredient_to_claim(&mut claim, &bytes_c, None, &context).is_err());
 }
 
 #[test]

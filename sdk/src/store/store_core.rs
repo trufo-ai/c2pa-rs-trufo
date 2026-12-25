@@ -50,7 +50,7 @@ use crate::{
     manifest_store_report::ManifestStoreReport,
     settings::{TrustListKind, MAX_ASSERTIONS},
     status_tracker::{ErrorBehavior, StatusTracker},
-    store::{InvalidClaimError, StoreValidationInfo},
+    store::{InvalidClaimError, ReadLimits, StoreValidationInfo},
     utils::is_zero,
     validation_results::validation_codes::{
         ASSERTION_CBOR_INVALID, ASSERTION_JSON_INVALID, ASSERTION_MISSING, CLAIM_MALFORMED,
@@ -980,16 +980,11 @@ impl Store {
         validation_log: &mut StatusTracker,
         context: &Context,
     ) -> Result<Store> {
-        let max_manifest_size = context
-            .settings()
-            .core
-            .max_decompressed_manifest_size_in_mb
-            .saturating_mul(1024 * 1024);
         Self::from_jumbf_impl(
             Store::from_context(context),
             buffer,
             validation_log,
-            max_manifest_size,
+            &mut ReadLimits::new(context.settings()),
         )
     }
 
@@ -997,7 +992,7 @@ impl Store {
         mut store: Store,
         buffer: &[u8],
         validation_log: &mut StatusTracker,
-        max_manifest_size: usize,
+        limits: &mut ReadLimits,
     ) -> Result<Store> {
         if buffer.is_empty() {
             return Err(Error::JumbfNotFound);
@@ -1029,7 +1024,7 @@ impl Store {
                 cai_block
                     .data_box_as_superbox(idx)
                     .ok_or(Error::JumbfBoxNotFound)?,
-                max_manifest_size,
+                &mut limits.unpacked_size,
             )?;
             let cai_store_box = store_box.super_box();
             let cai_store_desc_box = cai_store_box.desc_box();
@@ -1922,7 +1917,15 @@ impl Store {
         let mut to_remove_from_incoming = Vec::new();
 
         let mut report = StatusTracker::with_error_behavior(ErrorBehavior::StopOnFirstError);
-        let i_store = Store::from_jumbf_with_context(data, &mut report, context)?;
+        // the claim holds the manifests of all its ingredients at once, so they share the limits
+        let i_store = Store::from_jumbf_impl(
+            Store::from_context(context),
+            data,
+            &mut report,
+            claim
+                .read_limits
+                .get_or_insert_with(|| ReadLimits::new(context.settings())),
+        )?;
 
         let empty_store = Store::default();
 
