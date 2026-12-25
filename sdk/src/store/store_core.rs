@@ -838,6 +838,7 @@ impl Store {
         };
 
         let mut cai_store = CAIManifest::new(label, manifest_type, claim.compressed());
+        cai_store.packed = claim.packed_manifest.clone();
 
         for manifest_box in claim.get_box_order() {
             match *manifest_box {
@@ -1260,6 +1261,7 @@ impl Store {
 
             // set the compression status
             claim.set_compressed_manifest(store_box.compressed_store);
+            claim.packed_manifest = store_box.packed.clone();
 
             // retrieve the assertion store
             let assertion_store_box = manifest_boxes

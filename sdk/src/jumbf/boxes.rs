@@ -27,11 +27,13 @@ use std::{
     ffi::CString,
     fmt,
     io::{Cursor, Error as IoError, Read, Result as IoResult, Seek, SeekFrom, Write},
+    sync::Arc,
 };
 
 use byteorder::{BigEndian, ReadBytesExt};
 use hex::FromHex;
 use log::debug;
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::{
@@ -1445,11 +1447,19 @@ pub enum ManifestType {
     C2md,
 }
 
+/// The Brotli data of a compressed manifest as it was read, and the hash of what it unpacks to.
+#[derive(Debug)]
+pub struct PackedManifest {
+    data: Vec<u8>,
+    unpacked_hash: [u8; 32],
+}
+
 // ANCHOR CAI Store
 /// CAI Store
 #[derive(Debug)]
 pub struct CAIManifest {
     pub compressed_store: bool,
+    pub packed: Option<Arc<PackedManifest>>,
     manifest_type: ManifestType,
     store: JUMBFSuperBox,
 }
@@ -1483,9 +1493,20 @@ impl BMFFBox for CAIManifest {
 
             let mut compressed_manifest = Vec::new();
 
-            // decompress brotli box
-            let params = brotli::enc::BrotliEncoderParams::default();
-            brotli::BrotliCompress(&mut uncompressed_stream, &mut compressed_manifest, &params)?;
+            // references to a compressed manifest hash its packed bytes,
+            // so keep them while they still unpack to this manifest
+            let unpacked_hash: [u8; 32] = Sha256::digest(uncompressed_stream.get_ref()).into();
+            match &self.packed {
+                Some(packed) if packed.unpacked_hash == unpacked_hash => {
+                    compressed_manifest.clone_from(&packed.data);
+                }
+                _ => {
+                    // every write repeats this, so use quality 2: the default of 11
+                    // takes about 100 times as long to save about a tenth
+                    brotli::CompressorReader::new(uncompressed_stream, 4096, 2, 22)
+                        .read_to_end(&mut compressed_manifest)?;
+                }
+            }
 
             // make brotli box
             let brotli_box = JUMBFBrotliContentBox {
@@ -1524,6 +1545,7 @@ impl CAIManifest {
 
         CAIManifest {
             compressed_store,
+            packed: None,
             manifest_type,
             store: sbox,
         }
@@ -1532,6 +1554,7 @@ impl CAIManifest {
     /// `max_unpacked_size` is reduced by what a compressed manifest unpacks to.
     pub fn from(sbox: &JUMBFSuperBox, max_unpacked_size: &mut usize) -> JumbfParseResult<Self> {
         let mut compressed_store = false;
+        let mut packed = None;
 
         // decompress brotli box if available
         let store_box = if let Some(compressed_manifest) = sbox.data_box_as_brotli_box(0) {
@@ -1542,6 +1565,10 @@ impl CAIManifest {
 
             let decompressed_manifest = bounded_writer.into_inner();
             *max_unpacked_size -= decompressed_manifest.len();
+            packed = Some(Arc::new(PackedManifest {
+                data: compressed_manifest.data().clone(),
+                unpacked_hash: Sha256::digest(&decompressed_manifest).into(),
+            }));
             let mut decompressed_stream = Cursor::new(decompressed_manifest);
 
             compressed_store = true;
@@ -1566,6 +1593,7 @@ impl CAIManifest {
 
         Ok(CAIManifest {
             compressed_store,
+            packed,
             manifest_type,
             store: store_box,
         })

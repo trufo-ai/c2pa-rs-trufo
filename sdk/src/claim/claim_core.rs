@@ -41,7 +41,9 @@ use crate::{
     error::{Error, Result},
     hashed_uri::HashedUri,
     jumbf::{
-        self, c2pa_encoding,
+        self,
+        boxes::PackedManifest,
+        c2pa_encoding,
         labels::{
             box_name_from_uri, manifest_label_from_uri, manifest_label_to_parts, to_databox_uri,
             to_normalized_uri, ASSERTIONS, CLAIM, CREDENTIALS, DATABOX, DATABOXES, SIGNATURE,
@@ -115,6 +117,9 @@ pub struct Claim {
 
     // true if manifest is or will be stored compressed
     compressed: bool,
+
+    // the compressed manifest that this claim was read from
+    pub(crate) packed_manifest: Option<Arc<PackedManifest>>,
 
     // what further ingredients may take up, None before the first one
     pub(crate) read_limits: Option<ReadLimits>,
@@ -306,6 +311,7 @@ impl Claim {
             update_manifest: false,
             is_c2md: false,
             compressed: false,
+            packed_manifest: None,
             read_limits: None,
             data_boxes: Vec::new(),
             metadata: None,
@@ -409,6 +415,7 @@ impl Claim {
             update_manifest: false,
             is_c2md: false,
             compressed: false,
+            packed_manifest: None,
             read_limits: None,
             data_boxes: Vec::new(),
             metadata: None,
@@ -525,6 +532,7 @@ impl Claim {
                 update_manifest: false,
                 is_c2md: false,
                 compressed: false,
+                packed_manifest: None,
                 read_limits: None,
                 title,
                 format: Some(format),
@@ -610,6 +618,7 @@ impl Claim {
                 update_manifest: false,
                 is_c2md: false,
                 compressed: false,
+                packed_manifest: None,
                 read_limits: None,
                 title,
                 format: None,

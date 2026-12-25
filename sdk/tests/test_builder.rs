@@ -1118,24 +1118,42 @@ fn test_builder_compressed_manifests() -> Result<()> {
     let mut settings = test_settings();
     settings.core.prefer_compress_manifests = true;
     let context = Context::new().with_settings(settings)?.into_shared();
-    let mut source = Cursor::new(include_bytes!("fixtures/CA.jpg"));
+    let mut source = Cursor::new(include_bytes!("fixtures/CA.jpg").to_vec());
     let format = "image/jpeg";
 
-    let dest_buf = Vec::new();
-    let mut dest = Cursor::new(dest_buf);
+    // the box header and description of a manifest store
+    const STORE_HEADER_LEN: usize = 38;
 
-    let mut builder = Builder::from_shared_context(&context);
-    builder.set_intent(BuilderIntent::Edit);
-    builder.definition.claim_version = Some(2);
-    builder.save_to_stream(format, &mut source, &mut dest)?;
+    // an edit writes earlier compressed manifests back as they are,
+    // here with a larger Brotli window than the library packs with
+    let widen_window = |bytes: &mut [u8]| {
+        let packed = bytes.windows(4).rposition(|w| w == b"brob").unwrap() + 4;
+        assert_eq!(bytes[packed] & 0x0f, 0x0b);
+        bytes[packed] |= 0x0f;
+    };
+    let mut history = Vec::new();
+    for _ in 0..3 {
+        let mut dest = Cursor::new(Vec::new());
 
-    dest.rewind()?;
-    let reader = Reader::from_shared_context(&context).with_stream(format, &mut dest)?;
+        let mut builder = Builder::from_shared_context(&context);
+        builder.set_intent(BuilderIntent::Edit);
+        builder.definition.claim_version = Some(2);
+        let mut store = builder.save_to_stream(format, &mut source, &mut dest)?;
+        assert!(store[STORE_HEADER_LEN..].starts_with(&history));
 
-    assert!(
-        reader.validation_status().is_none(),
-        "Validation should succeed for compressed manifest"
-    );
+        widen_window(dest.get_mut());
+        widen_window(&mut store);
+        history = store.split_off(STORE_HEADER_LEN);
+
+        dest.rewind()?;
+        let reader = Reader::from_shared_context(&context).with_stream(format, &mut dest)?;
+
+        assert!(
+            reader.validation_status().is_none(),
+            "Validation should succeed for compressed manifest"
+        );
+        source = dest;
+    }
 
     Ok(())
 }
