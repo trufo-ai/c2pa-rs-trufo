@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::validation_results::validation_codes::*;
 use crate::{
+    crypto::cose::configured_trust_list_uri,
     error::Error,
     jumbf,
     status_tracker::{LogItem, LogKind},
@@ -199,7 +200,11 @@ impl ValidationStatus {
                     vi = vi.set_ingredient_uri(ingredient_uri.to_string());
                 }
 
-                if let Some(trust_list_uri) = &item.trust_list_uri {
+                if let Some(trust_list_uri) = item
+                    .trust_list_uri
+                    .as_deref()
+                    .and_then(configured_trust_list_uri)
+                {
                     vi = vi.set_trust_list_uri(trust_list_uri.to_string());
                 }
 

@@ -28,6 +28,9 @@ pub use cose_signer::AsyncCoseSigner;
 pub(crate) use cose_signer::{CoseSigner, RawSignerCoseSigner};
 
 mod certificate_trust_policy;
+pub(crate) use certificate_trust_policy::{
+    configured_trust_list_uri, UNKNOWN_TRUST_LIST_URI_PREFIX,
+};
 pub use certificate_trust_policy::{
     CertificateTrustError, CertificateTrustPolicy, InvalidCertificateError, TrustAnchorType,
 };

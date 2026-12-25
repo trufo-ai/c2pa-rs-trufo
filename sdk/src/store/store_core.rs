@@ -28,7 +28,7 @@ use crate::{
     claim::{Claim, ClaimAssertion},
     context::{Context, ProgressPhase},
     crypto::{
-        cose::{CertificateTrustPolicy, TrustAnchorType},
+        cose::{CertificateTrustPolicy, TrustAnchorType, UNKNOWN_TRUST_LIST_URI_PREFIX},
         hash::sha256,
     },
     dynamic_assertion::{
@@ -136,7 +136,7 @@ impl Store {
                 let trust_list_uri = match &anchor.trust_uri {
                     Some(uri) => uri.to_string(),
                     None => format!(
-                        "https://c2pa-rs/unknown_trust_list_{}",
+                        "{UNKNOWN_TRUST_LIST_URI_PREFIX}{}",
                         extfmt::Hexlify(&hash_by_alg(
                             "sha256",
                             anchor.trust_anchors.as_bytes(),

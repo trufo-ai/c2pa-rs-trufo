@@ -211,3 +211,36 @@ fn test_reader_file_no_extension_overridden_by_detection() -> Result<()> {
     let _ = std::fs::remove_file(&no_ext_path);
     compare_to_known_good(&reader, "CA.json")
 }
+
+/// A trust list configured without a `trust_uri` still trusts the signer, and the URI
+/// generated for it internally is not reported as `trustListUri` or named in the explanation.
+#[test]
+fn test_reader_unnamed_trust_list_has_no_trust_list_uri() -> Result<()> {
+    let settings = Settings::new().with_json(
+        &serde_json::json!({
+            "trust": {
+                "anchors": [{
+                    "trust_kind": "manifest",
+                    "trust_anchors": include_str!("fixtures/certs/trust/test_cert_root_bundle.pem")
+                }]
+            }
+        })
+        .to_string(),
+    )?;
+    let context = Context::new().with_settings(settings)?;
+
+    let (format, mut stream) = fixture_stream("CA.jpg")?;
+    let reader = Reader::from_context(context).with_stream(&format, &mut stream)?;
+
+    let results = serde_json::to_value(reader.validation_results().unwrap())?;
+    let trusted = results["activeManifest"]["success"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|status| status["code"] == validation_status::SIGNING_CREDENTIAL_TRUSTED)
+        .unwrap();
+    assert_eq!(trusted["explanation"], "signing certificate trusted");
+    assert_eq!(results.get("trustListUri"), None);
+
+    Ok(())
+}

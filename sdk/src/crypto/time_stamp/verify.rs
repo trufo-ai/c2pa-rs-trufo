@@ -27,7 +27,10 @@ use sha2::{Sha256, Sha384, Sha512};
 use crate::{
     crypto::{
         asn1::rfc3161::{Accuracy, TstInfo},
-        cose::{check_end_entity_certificate_profile, CertificateTrustPolicy, TrustAnchorType},
+        cose::{
+            check_end_entity_certificate_profile, configured_trust_list_uri,
+            CertificateTrustPolicy, TrustAnchorType,
+        },
         time_stamp::{
             response::{
                 signed_data_and_bytes_from_time_stamp_response,
@@ -683,10 +686,11 @@ pub fn verify_time_stamp(
                 Ok((_trust_type, trust_uri)) => {
                     log_item!(
                         "",
-                        format!(
-                            "timestamp cert trusted: {}, trust list: {}",
-                            &common_name, &trust_uri
-                        ),
+                        match configured_trust_list_uri(&trust_uri) {
+                            Some(uri) =>
+                                format!("timestamp cert trusted: {common_name}, trust list: {uri}"),
+                            None => format!("timestamp cert trusted: {common_name}"),
+                        },
                         "verify_time_stamp"
                     )
                     .validation_status(TIMESTAMP_TRUSTED)
