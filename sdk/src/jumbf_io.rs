@@ -31,6 +31,8 @@ use crate::{
     },
     asset_io::{AssetIO, C2paReader, C2paWriter, HandlerRegistry, ReadSeek, ReadWriteSeek},
     error::{Error, Result},
+    hash_utils::HashRange,
+    store::Store,
     utils::mime::normalize_format,
 };
 
@@ -138,6 +140,27 @@ pub fn save_jumbf_to_stream(
     }
 }
 
+/// returns the byte ranges a data hash excludes from an asset with an embedded manifest store
+/// none for BMFF, whose own hash excludes boxes instead
+pub fn data_hash_exclusions_from_stream(
+    asset_type: &str,
+    input_stream: &mut dyn ReadSeek,
+) -> Result<Vec<HashRange>> {
+    let mut locations = default_handler_registry().object_locations(asset_type, input_stream)?;
+    let hashes = Store::generate_data_hashes_for_stream(
+        input_stream,
+        "sha256",
+        &mut locations,
+        false,
+        &mut |_, _| Ok(()),
+    )?;
+    Ok(hashes
+        .into_iter()
+        .filter_map(|hash| hash.exclusions)
+        .flatten()
+        .collect())
+}
+
 /// removes the reference to a remote manifest (the XMP dcterms:provenance key) from an asset
 /// reads an asset of asset_type from reader and writes it to writer without the reference,
 /// whether the key is an rdf:Description attribute, a child element, or both
@@ -229,6 +252,15 @@ pub fn save_jumbf_to_file<P1: AsRef<Path>, P2: AsRef<Path>>(
 /// load the JUMBF block from an asset if available
 pub fn load_jumbf_from_file<P: AsRef<Path>>(in_path: P) -> Result<Vec<u8>> {
     default_handler_registry().read_c2pa_from_file(in_path)
+}
+
+/// overwrites the manifest store embedded in a file with one of the same size, in place
+#[cfg(feature = "file_io")]
+pub fn patch_jumbf_in_file(asset_type: &str, path: &Path, store_bytes: &[u8]) -> Result<()> {
+    match get_assetio_handler(asset_type).and_then(|handler| handler.asset_patch_ref()) {
+        Some(patch_handler) => patch_handler.patch_c2pa_file(path, store_bytes),
+        None => Err(Error::UnsupportedType),
+    }
 }
 
 /// removes the C2PA JUMBF from an asset
@@ -409,6 +441,21 @@ pub mod tests {
         writer.set_position(0);
         let jumbf2 = load_jumbf_from_stream(asset_type, &mut writer).unwrap();
         assert_eq!(jumbf, jumbf2);
+
+        // test that a store of the same size changes only what a data hash excludes
+        if asset_type != "c2pa" && !default_handler_registry().is_bmff_format(asset_type) {
+            let mut other_jumbf = jumbf.clone();
+            other_jumbf[100..].iter_mut().for_each(|b| *b ^= 0xff);
+            let mut other = Cursor::new(Vec::new());
+            reader.rewind().unwrap();
+            save_jumbf_to_stream(asset_type, reader, &mut other, &other_jumbf).unwrap();
+            assert!(writer.get_ref() != other.get_ref());
+            for range in data_hash_exclusions_from_stream(asset_type, &mut writer).unwrap() {
+                let range = range.start() as usize..(range.start() + range.length()) as usize;
+                other.get_mut()[range.clone()].copy_from_slice(&writer.get_ref()[range]);
+            }
+            assert!(writer.get_ref() == other.get_ref());
+        }
 
         // test removing cai store
         writer.set_position(0);

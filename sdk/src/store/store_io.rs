@@ -48,7 +48,7 @@ use crate::{
 
 impl Store {
     // generate a list of AssetHashes based on the location of objects in the stream
-    fn generate_data_hashes_for_stream<R, F>(
+    pub(crate) fn generate_data_hashes_for_stream<R, F>(
         stream: &mut R,
         alg: &str,
         block_locations: &mut Vec<ObjectLocations>,

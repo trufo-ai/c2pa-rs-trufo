@@ -565,6 +565,18 @@ fn pad_cose_sig(sign1: &mut CoseSign1, end_size: Option<usize>) -> Result<Vec<u8
     let mut padding_found = false;
     let mut last_pad = 0;
     let mut target_guess = end_size - cur_size - PAD_OFFSET;
+    if (0x10000..=0x10001).contains(&target_guess) {
+        // too long for a single pad with a length of 3 bytes, too short for one of 5
+        sign1
+            .unprotected
+            .rest
+            .push((Label::Text(PAD2.to_string()), Value::Bytes(vec![0u8; 10])));
+        return pad_cose_sig(sign1, Some(end_size));
+    }
+    if target_guess > u16::MAX as usize {
+        // CBOR writes the length of a longer byte string in 5 bytes, not 3
+        target_guess -= 2;
+    }
 
     loop {
         sign1_clone = sign1.clone();
@@ -813,19 +825,6 @@ mod tests {
             .chain(unpadded.len() + 65520..unpadded.len() + 65570)
         {
             let mut input = original.clone();
-            // Exercise re-padding separately from adding the initial pad. The
-            // latter currently rejects a first guess above the 16-bit boundary.
-            if size >= unpadded.len() + PAD_OFFSET + 65536 {
-                assert!(matches!(
-                    pad_cose_sig(&mut input, Some(size)),
-                    Err(CoseError::BoxSizeTooSmall)
-                ));
-                input
-                    .unprotected
-                    .rest
-                    .push((Label::Text(PAD.into()), Value::Bytes(vec![0; 20])));
-            }
-
             let encoded = pad_cose_sig(&mut input, Some(size))
                 .unwrap_or_else(|error| panic!("padding size {size}: {error}"));
             assert_eq!(encoded.len(), size);
