@@ -33,6 +33,8 @@ pub enum ClaimAssertionType {
 #[derive(PartialEq, Eq, Clone, Hash)]
 pub struct ClaimAssertion {
     pub(super) assertion: Assertion,
+    // the assertion's label, kept because lookups compare it with every assertion of a claim
+    label_raw: String,
     pub(super) instance: usize,
     hash_val: Vec<u8>,
     hash_alg: String,
@@ -50,6 +52,7 @@ impl ClaimAssertion {
         typ: ClaimAssertionType,
     ) -> ClaimAssertion {
         ClaimAssertion {
+            label_raw: assertion.label(),
             assertion,
             instance,
             hash_val: hashval.to_vec(),
@@ -61,6 +64,7 @@ impl ClaimAssertion {
 
     pub fn update_assertion(&mut self, assertion: Assertion, hash: Vec<u8>) -> Result<()> {
         self.hash_val = hash;
+        self.label_raw = assertion.label();
         self.assertion = assertion;
         Ok(())
     }
@@ -92,7 +96,12 @@ impl ClaimAssertion {
     }
 
     pub fn label_raw(&self) -> String {
-        self.assertion.label()
+        self.label_raw.clone()
+    }
+
+    /// returns true if this is the assertion with this label and instance
+    pub(super) fn is(&self, label_raw: &str, instance: usize) -> bool {
+        self.instance == instance && self.label_raw == label_raw
     }
 
     pub fn assertion(&self) -> &Assertion {

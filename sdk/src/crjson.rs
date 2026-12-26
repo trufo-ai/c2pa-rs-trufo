@@ -553,19 +553,9 @@ impl<'a> CrJsonExporter<'a> {
     }
 
     fn ingredient_assertion_uri_to_manifest_label(&self, assertion_uri: &str) -> Option<String> {
-        let parent_label = manifest_label_from_uri(assertion_uri)?;
-        let claim = self.reader.store.get_claim(&parent_label)?;
-        for ing_ref in claim.ingredient_assertions() {
-            let build_uri = to_assertion_uri(claim.label(), ing_ref.label().as_str());
-            if build_uri == assertion_uri
-                || to_absolute_uri(&parent_label, &build_uri) == assertion_uri
-            {
-                let ingredient = Ingredient::from_assertion(ing_ref.assertion()).ok()?;
-                let hashed = ingredient.c2pa_manifest()?;
-                return manifest_label_from_uri(&hashed.url());
-            }
-        }
-        None
+        let assertion = self.reader.store.get_assertion_from_uri(assertion_uri)?;
+        let ingredient = Ingredient::from_assertion(assertion).ok()?;
+        manifest_label_from_uri(&ingredient.c2pa_manifest()?.url())
     }
 
     fn build_manifest_ingredient_deltas(

@@ -1972,23 +1972,13 @@ impl Claim {
             };
 
             // remove from tracking list
-            if let Some(index) = ca_tracking_list
-                .iter()
-                .position(|v| v.label_raw().as_str() == label && v.instance() == instance)
-            {
+            if let Some(index) = ca_tracking_list.iter().position(|v| v.is(&label, instance)) {
                 ca_tracking_list.swap_remove(index);
             }
 
             // we can skip if this is a redacted assertion
-            if svi.redactions.iter().any(|r| {
-                let r_manifest = manifest_label_from_uri(r).unwrap_or_default();
-                if r_manifest == claim.label() {
-                    let (r_label, r_instance) = Claim::assertion_label_from_link(r);
-                    r_label == label && r_instance == instance
-                } else {
-                    false
-                }
-            }) {
+            let redacted = (claim.label().to_owned(), label.clone(), instance);
+            if svi.redacted.contains(&redacted) {
                 continue;
             }
 

@@ -1840,6 +1840,11 @@ impl Store {
         // add in current redactions
         if let Some(c_redactions) = claim.redactions() {
             svi.redactions.extend(c_redactions.iter().cloned());
+            svi.redacted.extend(c_redactions.iter().map(|r| {
+                let (label, instance) = Claim::assertion_label_from_link(r);
+                let manifest = manifest_label_from_uri(r).unwrap_or_default();
+                (manifest, label, instance)
+            }));
         }
 
         // save the addressible claims for quicker lookup
