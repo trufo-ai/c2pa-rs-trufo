@@ -30,7 +30,7 @@ use crate::{
     context::Context,
     error::{Error, Result},
     status_tracker::{ErrorBehavior, StatusTracker},
-    store::Store,
+    store::{ReadLimits, Store},
     utils::{
         hash_utils::{vec_compare, HashRange},
         io_utils::{patch_stream, stream_len, ReaderUtils},
@@ -1854,6 +1854,7 @@ fn c2pa_boxes_from_tree_and_map<R: Read + Seek + ?Sized>(
                             }
                         } else if purpose == MERKLE {
                             let merkle = reader.read_to_vec(data_len)?;
+                            ReadLimits::check_merkle_box(&merkle)?;
 
                             // use this method since it will strip trailing zeros padding if there
                             let mut deserializer = c2pa_cbor::de::Deserializer::from_slice(&merkle);
@@ -3145,10 +3146,15 @@ pub mod tests {
 
     use std::io::Cursor;
 
+    use serde_bytes::ByteBuf;
+
     use super::*;
-    use crate::utils::{
-        io_utils::tempdirectory,
-        test::{fixture_path, temp_dir_path},
+    use crate::{
+        assertions::VecByteBuf,
+        utils::{
+            io_utils::tempdirectory,
+            test::{fixture_path, temp_dir_path},
+        },
     };
 
     fn unsigned_mov(with_ftyp: bool) -> Cursor<Vec<u8>> {
@@ -3632,29 +3638,34 @@ pub mod tests {
 
     #[test]
     fn test_read_cai_rejects_merkle_box_without_manifest() {
-        let mut data = minimal_ftyp();
-        // A valid merkle box with no accompanying manifest - merkle boxes are
-        // auxiliary and never travel alone, so this is a retagged/removed
-        // manifest.
-        let mm = BmffMerkleMap {
-            unique_id: 0,
-            local_id: 0,
-            location: 0,
-            hashes: None,
-        };
-        let merkle_data = c2pa_cbor::to_vec(&mm).unwrap();
-        write_c2pa_box(&mut data, &[], MERKLE, &merkle_data, 0).unwrap();
+        // the hashes of a long proof are read, empty ones are refused before
+        for (hash, too_many) in [(vec![1; 32], false), (vec![], true)] {
+            let mut data = minimal_ftyp();
+            // A valid merkle box with no accompanying manifest - merkle boxes are
+            // auxiliary and never travel alone, so this is a retagged/removed
+            // manifest.
+            let mm = BmffMerkleMap {
+                unique_id: 0,
+                local_id: 0,
+                location: 0,
+                hashes: Some(VecByteBuf(vec![ByteBuf::from(hash); 100])),
+            };
+            let mut merkle_data = c2pa_cbor::to_vec(&mm).unwrap();
+            merkle_data.extend([0; 100]);
+            write_c2pa_box(&mut data, &[], MERKLE, &merkle_data, 0).unwrap();
 
-        let bmff_io = BmffIO::new("mp4");
-        let mut source = Cursor::new(data);
-        let result = bmff_io.read_c2pa(&mut source);
-        assert!(
-            matches!(
-                result,
-                Err(Error::C2PAValidation(ref m)) if m == "C2PA box present without a readable manifest"
-            ),
-            "expected merkle-only asset to be rejected, got {result:?}"
-        );
+            let bmff_io = BmffIO::new("mp4");
+            let mut source = Cursor::new(data);
+            let result = bmff_io.read_c2pa(&mut source);
+            assert!(
+                matches!(
+                    result,
+                    Err(Error::C2PAValidation(ref m)) if m == "C2PA box present without a readable manifest"
+                ) != too_many,
+                "expected merkle-only asset to be rejected, got {result:?}"
+            );
+            assert_eq!(matches!(result, Err(Error::TooManyValues { .. })), too_many);
+        }
     }
 
     #[test]

@@ -72,6 +72,19 @@ impl ReadLimits {
         limits.take_signatures(claim)
     }
 
+    /// Refuses a BMFF Merkle box with more values than the hashes of a proof can explain. The number
+    /// of these boxes follows the length of the media, so they have no limit together.
+    pub(crate) fn check_merkle_box(data: &[u8]) -> Result<()> {
+        let padding = data.iter().rev().take_while(|byte| **byte == 0).count();
+        let data = &data[..data.len() - padding];
+        // the shortest hash that C2PA allows, SHA-256, has 32 bytes
+        let max = 16 + data.len() / 32;
+        if count_cbor(data) > max {
+            return Err(Error::TooManyValues { max });
+        }
+        Ok(())
+    }
+
     pub(crate) fn check_name(name: &str) -> Result<()> {
         if name.len() > MAX_NAME_SIZE {
             return Err(Error::TooManyValues { max: MAX_NAME_SIZE });
