@@ -1812,6 +1812,23 @@ fn test_duplicate_assertion_store_box_is_rejected() {
         ),
         "duplicate assertion store must be rejected, got {result:?}"
     );
+
+    // The same for the manifest itself, which is the last box of the store.
+    let mut patched = jumbf.clone();
+    patched.extend_from_slice(&jumbf[manifest_start..]);
+    add_u32(&mut patched, 0, jumbf.len() - manifest_start);
+
+    let mut log = StatusTracker::default();
+    let result = Store::from_jumbf_with_context(&patched, &mut log, &Context::new());
+    assert!(
+        matches!(
+            result,
+            Err(Error::InvalidClaim(
+                InvalidClaimError::DuplicateClaimBox { .. }
+            ))
+        ),
+        "duplicate manifest must be rejected, got {result:?}"
+    );
 }
 
 #[test]

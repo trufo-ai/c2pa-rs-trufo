@@ -203,7 +203,8 @@ fn test_builder_cyclic_ingredient() -> Result<()> {
     let old = ingredient_uri.as_bytes();
     let new = active_manifest_uri.as_bytes();
 
-    let mut i = 0;
+    // The ingredient's manifest comes first and keeps its label, as no two may have the same.
+    let mut i = bytes.windows(new.len()).position(|w| w == new).unwrap();
     while i + old.len() <= bytes.len() {
         if &bytes[i..i + old.len()] == old {
             bytes[i..i + old.len()].copy_from_slice(new);

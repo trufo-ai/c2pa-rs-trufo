@@ -1019,6 +1019,7 @@ impl Store {
             return Err(Error::InvalidClaim(InvalidClaimError::C2paBlockNotFound));
         }
 
+        let mut manifest_values = HashMap::new();
         let num_stores = cai_block.data_box_count();
         for idx in 0..num_stores {
             let store_box = CAIManifest::from(
@@ -1039,6 +1040,9 @@ impl Store {
             {
                 continue;
             }
+
+            let taken = limits.taken();
+            limits.take_values(cai_store_box)?;
 
             // remember the order of the boxes to insure the box hashes can be regenerated
             let mut box_order: Vec<&str> = Vec::new();
@@ -1240,6 +1244,7 @@ impl Store {
                 .validation_status(ALGORITHM_UNSUPPORTED)
                 .failure_as_err(validation_log, Error::UnknownAlgorithm));
             }
+            ReadLimits::check_name(claim.alg())?;
 
             // make sure box version label match the read Claim
             if claim.version() > 1 {
@@ -1366,6 +1371,14 @@ impl Store {
                 }
             }
 
+            // manifests are found by their label, so the last of two would be read for both
+            let label = claim.label().to_owned();
+            let values = limits.taken() - taken;
+            if manifest_values.insert(label.clone(), values).is_some() {
+                let duplicate = InvalidClaimError::DuplicateClaimBox { label };
+                return Err(Error::InvalidClaim(duplicate));
+            }
+
             // save the hash of the loaded manifest for ingredient validation
             // and the signature box for Ingredient_v3
             store.manifest_box_hash_cache.insert(
@@ -1379,6 +1392,7 @@ impl Store {
             // add claim to store
             store.insert_restored_claim(cai_store_desc_box.label(), claim);
         }
+        limits.take_references(&store, &manifest_values)?;
 
         Ok(store)
     }

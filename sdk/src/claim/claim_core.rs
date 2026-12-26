@@ -1427,6 +1427,7 @@ impl Claim {
 
         let db: DataBox = c2pa_cbor::from_slice(databox_cbor)
             .map_err(|err| Error::AssertionEncoding(err.to_string()))?;
+        ReadLimits::check_name(&db.format)?;
 
         // add data box  to data box store
         self.data_boxes.push((uri, db));

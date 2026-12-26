@@ -118,6 +118,9 @@ pub enum Error {
     #[error("assertion limit exceeded: maximum allowed is {max}")]
     TooManyAssertions { max: usize },
 
+    #[error("value limit exceeded: maximum allowed is {max}")]
+    TooManyValues { max: usize },
+
     /// The COSE signature uses an algorithm that is not supported by this crate.
     #[error("COSE signature algorithm is not supported")]
     CoseSignatureAlgorithmNotSupported,
