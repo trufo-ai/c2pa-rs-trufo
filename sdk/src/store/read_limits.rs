@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::{
-    assertion::AssertionBase,
+    assertion::{AssertionBase, AssertionData},
     assertions::Ingredient,
     claim::Claim,
     crypto::cose::open_cose_sign1,
@@ -21,6 +21,10 @@ use crate::{
 /// Values that the CBOR and JSON of a store may hold. The memory that a store takes follows the
 /// number of its values, not its size.
 pub(crate) const MAX_VALUES: usize = 200_000;
+
+/// Values set aside for the signature of a claim that is still to be signed: about 30, and one for
+/// each certificate and OCSP response.
+const MAX_SIGNATURE_VALUES: usize = 100;
 
 /// Bytes that a label, a media type or the name of an algorithm may have. They are copied for each
 /// thing that refers to them, which the number of values does not show.
@@ -45,6 +49,27 @@ impl ReadLimits {
                 .saturating_mul(1024 * 1024),
             values: MAX_VALUES,
         }
+    }
+
+    /// Refuses a claim that is still to be signed when its store, with the ingredients and the
+    /// signature, would have too many values to be read.
+    pub(crate) fn check_new_claim(claim: &Claim) -> Result<()> {
+        if !claim.signature_val().is_empty() {
+            return Ok(());
+        }
+        let limits = claim.read_limits.clone();
+        let mut limits = limits.unwrap_or_else(|| Self::new(&Settings::default()));
+        limits.take(MAX_SIGNATURE_VALUES + count_cbor(&claim.data()?))?;
+        for assertion in claim.claim_assertion_store() {
+            Self::check_name(&assertion.label())?;
+            Self::check_name(assertion.assertion().content_type())?;
+            limits.take(match assertion.assertion().decode_data() {
+                AssertionData::Cbor(cbor) => count_cbor(cbor),
+                AssertionData::Json(json) => count_json(json.as_bytes()),
+                AssertionData::Binary(_) | AssertionData::Uuid(..) => 0,
+            })?;
+        }
+        limits.take_signatures(claim)
     }
 
     pub(crate) fn check_name(name: &str) -> Result<()> {
@@ -194,9 +219,12 @@ pub(crate) fn count_json(data: &[u8]) -> usize {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use coset::{CoseSign1, ProtectedHeader, TaggedCborSerializable};
+    use serde_json::json;
+
     use super::*;
     use crate::{
-        assertions::{Relationship, User},
+        assertions::{Relationship, User, UserCbor},
         hashed_uri::HashedUri,
         jumbf::boxes::{
             BMFFBox, Cai, JUMBFCBORContentBox, JUMBFEmbeddedFileDescriptionBox,
@@ -204,9 +232,12 @@ mod tests {
         },
         status_tracker::StatusTracker,
         store::Store,
-        utils::test::create_test_claim,
+        utils::{
+            test::{create_test_claim, create_test_streams},
+            test_signer::test_signer,
+        },
         validation_results::ValidationResults,
-        Context,
+        Context, SigningAlg,
     };
 
     #[test]
@@ -232,6 +263,118 @@ mod tests {
             (r#"["[,\":{", 1]"#, 3),
         ] {
             assert_eq!(count_json(json.as_bytes()), count, "{json}");
+        }
+    }
+
+    #[test]
+    fn test_signs_only_what_can_be_read() {
+        let context = Context::new();
+        let sign_assertion = |label: &str, cbor: Vec<u8>| {
+            let mut claim = create_test_claim()?;
+            claim.add_assertion(&UserCbor::new(label, cbor))?;
+            claim.add_assertion(&User::new("com.example.json", "[0, 0]"))?;
+            let mut store = Store::from_context(&context);
+            store.commit_claim(claim)?;
+            let (format, mut input, mut output) = create_test_streams("earth_apollo17.jpg");
+            let signer = test_signer(SigningAlg::Ps256);
+            store.save_to_stream(format, &mut input, &mut output, &signer, &context)
+        };
+        let sign = |len| sign_assertion("com.example.cbor", c2pa_cbor::to_vec(&vec![0; len])?);
+        let count = |jumbf: &[u8]| {
+            let mut limits = ReadLimits::new(context.settings());
+            let mut log = StatusTracker::default();
+            Store::from_jumbf_impl(Store::new(), jumbf, &mut log, &mut limits).unwrap();
+            limits.taken()
+        };
+
+        let store = Store::from_jumbf_with_context(
+            &sign(0).unwrap(),
+            &mut StatusTracker::default(),
+            &context,
+        )
+        .unwrap();
+        let signature = store.provenance_claim().unwrap().signature_val();
+        let signature = count_cbor(signature) + open_cose_sign1(signature).unwrap().1;
+        let len = MAX_VALUES - MAX_SIGNATURE_VALUES - (count(&sign(0).unwrap()) - signature);
+        assert_eq!(
+            count(&sign(len).unwrap()),
+            MAX_VALUES - MAX_SIGNATURE_VALUES + signature
+        );
+        assert!(matches!(
+            sign(len + 1),
+            Err(Error::TooManyValues { max: MAX_VALUES })
+        ));
+
+        // an identity counts under any label, with its signature, the credential in it and the bytes
+        // of its hashes
+        let identity = |protected: Vec<u8>, credential: &str, hash: Vec<u8>| {
+            let sign1 = CoseSign1 {
+                protected: ProtectedHeader {
+                    original_data: Some(protected),
+                    ..Default::default()
+                },
+                payload: Some(credential.as_bytes().to_vec()),
+                ..Default::default()
+            };
+            let identity = IdentityAssertion {
+                signer_payload: SignerPayload {
+                    referenced_assertions: vec![HashedUri::new("a".to_string(), None, &hash)],
+                    sig_type: "cawg.identity_claims_aggregation".to_string(),
+                    roles: vec![],
+                },
+                signature: sign1.to_tagged_vec().unwrap(),
+                pad1: vec![],
+                pad2: None,
+                label: None,
+            };
+            c2pa_cbor::to_vec(&identity).unwrap()
+        };
+        let half = MAX_VALUES / 2;
+        let protected = [vec![0xa1, 0x18, 0x63, 0x9f], vec![0; half], vec![0xff]].concat();
+        let credential = |hash: usize| {
+            let hash = "A".repeat(hash);
+            let person = json!({
+                "type": "a",
+                "verifiedAt": "2026-01-01T00:00:00Z",
+                "provider": {"id": "https://example.com", "name": "a"}
+            });
+            let asset = json!({
+                "referenced_assertions": [{"url": "a", "hash": hash}],
+                "sig_type": "a"
+            });
+            json!({
+                "@context": ["https://www.w3.org/ns/credentials/v2"],
+                "type": ["VerifiableCredential"],
+                "issuer": "did:web:example.com",
+                "credentialSubject": {"verifiedIdentities": [person], "c2paAsset": asset}
+            })
+            .to_string()
+        };
+        // with the header just within the limit of one signature, and with the claim beyond the total
+        let array = format!("[{}0]", "0,".repeat(half - 50));
+        let header = || protected.clone();
+        for (label, cbor, too_many) in [
+            ("com.example.a", identity(header(), &array, vec![]), true),
+            ("cawg.identity", identity(header(), "", vec![]), false),
+            ("cawg.identity", identity(header(), &array, vec![]), true),
+            (
+                "cawg.identity",
+                identity(vec![], &array, vec![0; half]),
+                true,
+            ),
+            (
+                "cawg.identity",
+                identity(vec![], &credential(half), vec![]),
+                false,
+            ),
+            (
+                "cawg.identity",
+                identity(vec![], &credential(MAX_VALUES), vec![]),
+                true,
+            ),
+        ] {
+            let result = sign_assertion(label, cbor);
+            assert_eq!(result.is_err(), too_many, "{label}: {:?}", result.err());
         }
     }
 

@@ -809,6 +809,7 @@ impl Store {
         // Add claims and assertions in this store to the JUMBF store.
         for claim in self.claims() {
             let cai_store = Store::build_manifest_box(claim, min_reserve_size)?;
+            ReadLimits::check_new_claim(claim)?;
 
             // add the completed CAI store into the CAI block.
             cai_block.add_box(Box::new(cai_store));
@@ -989,7 +990,7 @@ impl Store {
         )
     }
 
-    fn from_jumbf_impl(
+    pub(super) fn from_jumbf_impl(
         mut store: Store,
         buffer: &[u8],
         validation_log: &mut StatusTracker,

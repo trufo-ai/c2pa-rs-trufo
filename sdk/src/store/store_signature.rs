@@ -26,7 +26,7 @@ use crate::{
     error::{Error, Result},
     settings::{builder::OcspFetchScope, Settings},
     status_tracker::{ErrorBehavior, StatusTracker},
-    store::Store,
+    store::{ReadLimits, Store},
     AsyncSigner, Signer,
 };
 
@@ -102,6 +102,7 @@ impl Store {
         context: &Context,
     ) -> Result<Vec<u8>> {
         let settings = context.settings();
+        ReadLimits::check_new_claim(claim)?;
         let claim_bytes = claim.data()?;
 
         // no verification of timestamp trust while signing
