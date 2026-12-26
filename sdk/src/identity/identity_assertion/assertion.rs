@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
 
 use crate::{
+    assertion::{Assertion, AssertionBase, AssertionCbor},
     context::Context,
     crypto::cose::{
         parse_cose_sign1, CertificateTrustPolicy, CoseError, TrustAnchorType, Verifier,
@@ -75,6 +76,20 @@ pub struct IdentityAssertion {
     // Label for the assertion. Only assigned when reading from a manifest.
     #[serde(skip)]
     pub(crate) label: Option<String>,
+}
+
+impl AssertionCbor for IdentityAssertion {}
+
+impl AssertionBase for IdentityAssertion {
+    const LABEL: &'static str = "cawg.identity";
+
+    fn to_assertion(&self) -> crate::Result<Assertion> {
+        Self::to_cbor_assertion(self)
+    }
+
+    fn from_assertion(assertion: &Assertion) -> crate::Result<Self> {
+        Self::from_cbor_assertion(assertion)
+    }
 }
 
 #[allow(unused)] // TEMPORARY while considering API simplification

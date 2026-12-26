@@ -30,16 +30,18 @@ use crate::{
     crypto::{
         base64,
         cose::{
-            cert_chain_from_sign1, parse_cose_sign1, signing_alg_from_sign1,
+            cert_chain_from_sign1, open_cose_sign1, parse_cose_sign1, signing_alg_from_sign1,
             signing_time_from_sign1, timestamp_token_bytes_from_sign1,
         },
         time_stamp::tsa_signer_cert_der_from_token,
     },
     error::{Error, Result},
+    identity::IdentityAssertion,
     jumbf::labels::{manifest_label_from_uri, to_absolute_uri, to_assertion_uri},
     reader::Reader,
     spec_versions::C2PA_VALIDATOR_VERSION,
     status_tracker::StatusTracker,
+    utils::json_b64::to_json_b64,
     validation_results::{IngredientDeltaValidationResult, StatusCodes},
     validation_status::ValidationStatus,
 };
@@ -320,7 +322,7 @@ impl<'a> CrJsonExporter<'a> {
                 if m.is_empty() {
                     None
                 } else {
-                    serde_json::to_value(m).ok()
+                    to_json_b64(m).ok()
                 }
             }),
             claim_generator: if is_v1 {
@@ -423,10 +425,7 @@ impl<'a> CrJsonExporter<'a> {
 
         if ca.label_raw().starts_with(assertion_labels::INGREDIENT) {
             return match Ingredient::from_assertion(assertion) {
-                Ok(ingredient) => {
-                    let v = serde_json::to_value(&ingredient).map_err(Error::JsonError)?;
-                    Ok(Some(fix_hash_encoding(v)))
-                }
+                Ok(ingredient) => Ok(Some(fix_hash_encoding(to_json_b64(&ingredient)?))),
                 Err(_) => Ok(None),
             };
         }
@@ -459,7 +458,18 @@ impl<'a> CrJsonExporter<'a> {
                     "hash": base64::encode_b64_wrapped(ca.hash())
                 })))
             }
-            _ => Ok(assertion.as_json_object().ok().map(fix_hash_encoding)),
+            _ => {
+                let Ok(mut value) = assertion.as_json_object() else {
+                    return Ok(None);
+                };
+                // an identity shows its signature decoded
+                let signature = IdentityAssertion::from_assertion(assertion)
+                    .and_then(|identity| decode_cawg_signature(&identity.signature));
+                if let (Ok(signature), Some(identity)) = (signature, value.as_object_mut()) {
+                    identity.insert("signature".to_string(), signature);
+                }
+                Ok(Some(fix_hash_encoding(value)))
+            }
         }
     }
 
@@ -585,7 +595,7 @@ impl<'a> CrJsonExporter<'a> {
 /// `fix_hash_encoding` is applied to convert the icon hash from a byte array to base64.
 fn build_claim_generator_info(claim: &Claim, is_v1: bool) -> Value {
     let to_value = |info| {
-        serde_json::to_value(info)
+        to_json_b64(info)
             .map(fix_hash_encoding)
             .unwrap_or_else(|_| json!({}))
     };
@@ -671,14 +681,11 @@ fn build_manifest_validation_results(
     }
 }
 
-/// Normalize byte-array hash/pad/signature fields to base64 strings, and decode
-/// the CAWG `signature` field into a structured object.
+/// Normalize byte-array hash/pad/signature fields to base64 strings.
 ///
-/// [`Assertion::as_json_object`] now emits CBOR byte strings pre-wrapped as
-/// `b64'<base64>'`, so the array-of-numbers branches below only fire for the
-/// [`Ingredient`] custom serializer path, which still produces plain `Vec<u8>` →
-/// JSON-number-array output. All other output paths use typed structs with
-/// [`Base64Bytes`] serialization.
+/// [`Assertion::as_json_object`] and [`to_json_b64`] emit CBOR byte strings pre-wrapped as
+/// `b64'<base64>'`, so the array-of-numbers branches below only fire for data that holds its
+/// bytes as an array of numbers.
 fn fix_hash_encoding(value: Value) -> Value {
     match value {
         Value::Object(mut map) => {
@@ -690,7 +697,7 @@ fn fix_hash_encoding(value: Value) -> Value {
                 }
             }
 
-            for field in &["hash", "pad", "pad2"] {
+            for field in &["hash", "pad", "pad2", "signature"] {
                 if let Some(arr_val) = map.get(*field) {
                     if let Some(arr) = arr_val.as_array() {
                         if arr.iter().all(|v| v.is_u64() || v.is_i64()) {
@@ -712,28 +719,9 @@ fn fix_hash_encoding(value: Value) -> Value {
                 map.insert("pad".to_string(), json!(base64::encode_b64_wrapped(&[])));
             }
 
-            if let Some(sig_val) = map.get("signature") {
-                let sig_bytes = match sig_val {
-                    // already-decoded crJSON bstr, from Assertion::as_json_object
-                    Value::String(s) => base64::decode_b64_wrapped(s),
-                    // legacy array-of-numbers form
-                    Value::Array(arr) if arr.iter().all(|v| v.is_u64() || v.is_i64()) => Some(
-                        arr.iter()
-                            .filter_map(|v| v.as_u64().map(|n| n as u8))
-                            .collect(),
-                    ),
-                    _ => None,
-                };
-                if let Some(sig_bytes) = sig_bytes {
-                    let decoded = decode_cawg_signature(&sig_bytes)
-                        .unwrap_or_else(|_| json!(base64::encode_b64_wrapped(&sig_bytes)));
-                    map.insert("signature".to_string(), decoded);
-                }
-            }
-
             // Recurse into nested objects/arrays.
             for val in map.values_mut() {
-                *val = fix_hash_encoding(val.clone());
+                *val = fix_hash_encoding(val.take());
             }
 
             // Normalize icon fields inside assertion values (e.g. softwareAgent in actions).
@@ -802,12 +790,7 @@ fn extract_dn_components(name: &x509_parser::x509::X509Name) -> Result<Map<Strin
 }
 
 fn decode_cawg_signature(signature_bytes: &[u8]) -> Result<Value> {
-    use coset::{CoseSign1, TaggedCborSerializable};
-
-    use crate::crypto::cose::{cert_chain_from_sign1, signing_alg_from_sign1};
-
-    let sign1 = <CoseSign1 as TaggedCborSerializable>::from_tagged_slice(signature_bytes)
-        .map_err(|_| Error::CoseSignature)?;
+    let (sign1, _) = open_cose_sign1(signature_bytes).map_err(|_| Error::CoseSignature)?;
 
     let mut signature_obj = Map::new();
 

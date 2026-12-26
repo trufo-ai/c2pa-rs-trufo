@@ -1371,6 +1371,7 @@ impl Store {
                 }
             }
 
+            limits.take_signatures(&claim)?;
             // manifests are found by their label, so the last of two would be read for both
             let label = claim.label().to_owned();
             let values = limits.taken() - taken;

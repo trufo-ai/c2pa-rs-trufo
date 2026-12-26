@@ -13,7 +13,7 @@
 
 mod invalid_claim;
 mod read_limits;
-pub(crate) use read_limits::ReadLimits;
+pub(crate) use read_limits::{count_cbor, count_json, ReadLimits, MAX_VALUES};
 mod store_core;
 mod store_io;
 mod store_signature;

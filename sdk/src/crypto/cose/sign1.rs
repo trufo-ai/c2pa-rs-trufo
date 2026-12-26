@@ -16,7 +16,8 @@ use c2pa_raw_crypto::SigningAlg;
 use coset::{
     cbor::value::Value,
     iana::{self, Algorithm, EnumI64},
-    CoseSign1, Label, RegisteredLabelWithPrivate, TaggedCborSerializable,
+    AsCborValue, CborSerializable, CoseSign1, Label, RegisteredLabelWithPrivate,
+    TaggedCborSerializable,
 };
 
 use crate::{
@@ -25,8 +26,48 @@ use crate::{
     },
     log_item,
     status_tracker::StatusTracker,
+    store::{count_cbor, count_json, MAX_VALUES},
     validation_results::validation_codes::CLAIM_SIGNATURE_MISMATCH,
 };
+
+/// Opens a COSE signature, and counts the values that it holds as bytes: those of its protected
+/// header and of a credential. Every signature that may come from a file is opened here.
+///
+/// The memory that a signature takes follows its values, not its size, so they are counted before
+/// they are decoded.
+/// Countersignatures are refused, as C2PA has no use for them.
+pub(crate) fn open_cose_sign1(signature: &[u8]) -> Result<(CoseSign1, usize), coset::CoseError> {
+    let refused = |got, want| Err(coset::CoseError::UnexpectedItem(got, want));
+    if count_cbor(signature) > MAX_VALUES {
+        return refused("too many values", "a signature");
+    }
+    let Value::Tag(CoseSign1::TAG, sign1) = Value::from_slice(signature)? else {
+        return refused("other data", "COSE_Sign1 tag");
+    };
+    let Some([Value::Bytes(protected), unprotected, payload, _]) =
+        sign1.as_array().map(Vec::as_slice)
+    else {
+        return refused("other data", "COSE_Sign1 array");
+    };
+    let held = count_cbor(protected) + payload.as_bytes().map_or(0, |payload| count_json(payload));
+    if held > MAX_VALUES {
+        return refused("too many values", "a signature");
+    }
+    let protected = match protected.is_empty() {
+        true => Value::Null,
+        false => Value::from_slice(protected)?,
+    };
+    let countersignature = Value::from(iana::HeaderParameter::CounterSignature.to_i64());
+    let headers = [protected.as_map(), unprotected.as_map()];
+    if headers
+        .iter()
+        .flatten()
+        .any(|map| map.iter().any(|(label, _)| *label == countersignature))
+    {
+        return refused("countersignature", "none");
+    }
+    Ok((CoseSign1::from_cbor_value(*sign1)?, held))
+}
 
 /// Parse a byte slice as a COSE Sign1 data structure.
 ///
@@ -36,21 +77,20 @@ pub fn parse_cose_sign1(
     data: &[u8],
     validation_log: &mut StatusTracker,
 ) -> Result<CoseSign1, CoseError> {
-    let mut sign1 = <coset::CoseSign1 as TaggedCborSerializable>::from_tagged_slice(cose_bytes)
-        .map_err(|coset_error| {
-            log_item!(
-                "Cose_Sign1",
-                "could not parse signature",
-                "parse_cose_sign1"
-            )
-            .validation_status(CLAIM_SIGNATURE_MISMATCH)
-            .failure_no_throw(
-                validation_log,
-                CoseError::CborParsingError(coset_error.to_string()),
-            );
+    let (mut sign1, _) = open_cose_sign1(cose_bytes).map_err(|coset_error| {
+        log_item!(
+            "Cose_Sign1",
+            "could not parse signature",
+            "parse_cose_sign1"
+        )
+        .validation_status(CLAIM_SIGNATURE_MISMATCH)
+        .failure_no_throw(
+            validation_log,
+            CoseError::CborParsingError(coset_error.to_string()),
+        );
 
-            CoseError::CborParsingError(coset_error.to_string())
-        })?;
+        CoseError::CborParsingError(coset_error.to_string())
+    })?;
 
     // Temporarily restore the payload into the signature for verification check.
     sign1.payload = Some(data.to_vec());
@@ -308,7 +348,27 @@ mod tests {
         assert_eq!(parsed.payload.as_deref(), Some(b"detached".as_slice()));
         assert_eq!(parsed.signature, vec![1, 2]);
         assert!(log.logged_items().is_empty());
-        for bad in [b"not CBOR".as_slice(), &encoded[1..]] {
+
+        // a countersignature in either header, and more values than a store may have
+        let countersigned = Value::Map(vec![(7.into(), Value::Null)]);
+        let many = Value::Map(vec![(99.into(), Value::Array(vec![0.into(); MAX_VALUES]))]);
+        let sign1 = |protected: Value, unprotected| {
+            let protected = Value::Bytes(protected.to_vec().unwrap());
+            let parts = vec![protected, unprotected, Value::Null, Value::Bytes(vec![])];
+            Value::Tag(CoseSign1::TAG, Box::new(Value::Array(parts)))
+                .to_vec()
+                .unwrap()
+        };
+        let empty = || Value::Map(vec![]);
+        assert!(open_cose_sign1(&sign1(empty(), empty())).is_ok());
+        for bad in [
+            b"not CBOR".as_slice(),
+            &encoded[1..],
+            &sign1(countersigned.clone(), empty()),
+            &sign1(empty(), countersigned),
+            &sign1(many.clone(), empty()),
+            &sign1(empty(), many),
+        ] {
             let mut log = StatusTracker::default();
             assert!(matches!(
                 parse_cose_sign1(bad, b"", &mut log),

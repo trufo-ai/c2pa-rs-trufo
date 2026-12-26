@@ -10,7 +10,9 @@ use crate::{
     assertion::AssertionBase,
     assertions::Ingredient,
     claim::Claim,
+    crypto::cose::open_cose_sign1,
     error::{Error, Result},
+    identity::{claim_aggregation::IcaCredential, IdentityAssertion, SignerPayload},
     jumbf::{boxes::JUMBFSuperBox, labels::to_absolute_uri},
     settings::Settings,
     store::Store,
@@ -18,7 +20,7 @@ use crate::{
 
 /// Values that the CBOR and JSON of a store may hold. The memory that a store takes follows the
 /// number of its values, not its size.
-const MAX_VALUES: usize = 200_000;
+pub(crate) const MAX_VALUES: usize = 200_000;
 
 /// Bytes that a label, a media type or the name of an algorithm may have. They are copied for each
 /// thing that refers to them, which the number of values does not show.
@@ -67,6 +69,37 @@ impl ReadLimits {
             }
         }
         Ok(())
+    }
+
+    /// Takes the values that the signatures of a claim and of its identities hold as bytes off the
+    /// limit. What cannot be opened here is not opened later either.
+    pub(crate) fn take_signatures(&mut self, claim: &Claim) -> Result<()> {
+        if let Ok((_, held)) = open_cose_sign1(claim.signature_val()) {
+            self.take(held)?;
+        }
+        for assertion in claim.claim_assertion_store() {
+            let Ok(identity) = IdentityAssertion::from_assertion(assertion.assertion()) else {
+                continue;
+            };
+            self.take_hashes(&identity.signer_payload)?;
+            if let Ok((sign1, held)) = open_cose_sign1(&identity.signature) {
+                self.take(count_cbor(&identity.signature) + held)?;
+                let credential = sign1.payload.unwrap_or_default();
+                if let Ok(credential) = serde_json::from_slice::<IcaCredential>(&credential) {
+                    self.take_hashes(&credential.credential_subjects.first().c2pa_asset)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The results of an identity give the hashes of its payload as JSON, one number for each byte.
+    fn take_hashes(&mut self, payload: &SignerPayload) -> Result<()> {
+        let hashes = payload
+            .referenced_assertions
+            .iter()
+            .map(|it| it.hash().len());
+        self.take(hashes.sum())
     }
 
     /// Takes what is read again off the limit: an assertion for each reference to it, by its bytes,
@@ -118,7 +151,7 @@ impl ReadLimits {
 
 /// Counts the values and tags of CBOR data by their heads. Invalid data counts as at least what a
 /// decoder reads before it fails.
-fn count_cbor(mut data: &[u8]) -> usize {
+pub(crate) fn count_cbor(mut data: &[u8]) -> usize {
     let mut count = 0;
     while let Some((head, rest)) = data.split_first() {
         count += 1;
@@ -143,7 +176,7 @@ fn count_cbor(mut data: &[u8]) -> usize {
 }
 
 /// Counts the values of JSON data, keys included, by the punctuation around them.
-fn count_json(data: &[u8]) -> usize {
+pub(crate) fn count_json(data: &[u8]) -> usize {
     let (mut count, mut in_text, mut escaped) = (1, false, false);
     for byte in data {
         match byte {

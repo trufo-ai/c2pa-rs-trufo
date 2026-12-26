@@ -22,6 +22,7 @@ use crate::{
     dynamic_assertion::{AsyncPostValidator, PartialClaim},
     identity::IdentityAssertion,
     status_tracker::StatusTracker,
+    utils::json_b64::from_json_b64,
     ManifestAssertion,
 };
 
@@ -53,7 +54,8 @@ impl AsyncPostValidator for CawgValidator<'_> {
         tracker: &mut StatusTracker,
     ) -> crate::Result<Option<Value>> {
         if label == "cawg.identity" || label.starts_with("cawg.identity__") {
-            let identity_assertion: IdentityAssertion = assertion.to_assertion()?;
+            let identity_assertion: IdentityAssertion =
+                c2pa_cbor::value::from_value(from_json_b64(assertion.value()?)?)?;
             tracker.push_current_uri(uri.to_string());
             let result = identity_assertion
                 .validate_partial_claim_async(partial_claim, tracker, self.context)

@@ -15,13 +15,16 @@ use async_generic::async_generic;
 use async_trait::async_trait;
 use base64::{prelude::BASE64_URL_SAFE, Engine};
 use chrono::{DateTime, Utc};
-use coset::{CoseSign1, RegisteredLabelWithPrivate, TaggedCborSerializable};
+use coset::{CoseSign1, RegisteredLabelWithPrivate};
 
 use crate::{
     context::Context,
     crypto::{
         asn1::rfc3161::TstInfo,
-        cose::{validate_cose_tst_info, validate_cose_tst_info_async, CertificateTrustPolicy},
+        cose::{
+            open_cose_sign1, validate_cose_tst_info, validate_cose_tst_info_async,
+            CertificateTrustPolicy,
+        },
     },
     identity::{
         claim_aggregation::{
@@ -290,7 +293,8 @@ impl<'a> IcaSignatureVerifier<'a> {
         signature: &[u8],
         status_tracker: &mut StatusTracker,
     ) -> Result<CoseSign1, ValidationError<IcaValidationError>> {
-        CoseSign1::from_tagged_slice(signature)
+        open_cose_sign1(signature)
+            .map(|(sign1, _)| sign1)
             .inspect_err(|err| {
                 log_current_item!(
                     "Invalid COSE_Sign1 data structure",
