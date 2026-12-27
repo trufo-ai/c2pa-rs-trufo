@@ -13,7 +13,11 @@
 
 #[cfg(feature = "file_io")]
 use std::path::Path;
-use std::{collections::HashMap, io::Cursor, sync::Arc};
+use std::{
+    collections::HashMap,
+    io::{Cursor, Read, Seek},
+    sync::Arc,
+};
 
 use lazy_static::lazy_static;
 
@@ -24,6 +28,7 @@ use crate::asset_handlers::plain_text_io::PlainTextIO;
 #[cfg(feature = "unstable_structured_text")]
 use crate::asset_handlers::structured_text_io::StructuredTextIO;
 use crate::{
+    assertions::BoxHash,
     asset_handlers::{
         bmff_io::BmffIO, c2pa_io::C2paIO, flac_io::FlacIO, gif_io::GifIO, jpeg_io::JpegIO,
         jpegxl_io::JpegXlIO, mp3_io::Mp3IO, png_io::PngIO, riff_io::RiffIO, svg_io::SvgIO,
@@ -32,6 +37,7 @@ use crate::{
     asset_io::{AssetIO, C2paReader, C2paWriter, HandlerRegistry, ReadSeek, ReadWriteSeek},
     error::{Error, Result},
     hash_utils::HashRange,
+    maybe_send_sync::MaybeSend,
     store::Store,
     utils::mime::normalize_format,
 };
@@ -159,6 +165,22 @@ pub fn data_hash_exclusions_from_stream(
         .filter_map(|hash| hash.exclusions)
         .flatten()
         .collect())
+}
+
+/// returns the box hash of an asset with an embedded manifest store
+/// it has one hash for all the boxes before the store, and one for all those after it
+pub fn grouped_box_hash_from_stream<R>(asset_type: &str, input_stream: &mut R) -> Result<BoxHash>
+where
+    R: Read + Seek + MaybeSend,
+{
+    let registry = default_handler_registry();
+    let box_hash_handler = registry
+        .handler(asset_type)
+        .and_then(|handler| handler.asset_box_hash_ref())
+        .ok_or(Error::UnsupportedType)?;
+    let mut box_hash = BoxHash { boxes: Vec::new() };
+    box_hash.generate_box_hash_from_stream(input_stream, "sha256", box_hash_handler, true)?;
+    Ok(box_hash)
 }
 
 /// removes the reference to a remote manifest (the XMP dcterms:provenance key) from an asset
@@ -455,6 +477,23 @@ pub mod tests {
                 other.get_mut()[range.clone()].copy_from_slice(&writer.get_ref()[range]);
             }
             assert!(writer.get_ref() == other.get_ref());
+
+            // test that a grouped box hash holds for a store of another size
+            if let Some(bhp) = get_assetio_handler(asset_type)
+                .unwrap()
+                .asset_box_hash_ref()
+            {
+                let box_hash = grouped_box_hash_from_stream(asset_type, &mut writer).unwrap();
+                assert_eq!(box_hash.boxes.len(), 3);
+                assert_eq!(box_hash.boxes[1].names, ["C2PA"]);
+                let larger = store
+                    .to_jumbf_internal(signer.reserve_size() + 100_000)
+                    .unwrap();
+                let mut other = Cursor::new(Vec::new());
+                reader.rewind().unwrap();
+                save_jumbf_to_stream(asset_type, reader, &mut other, &larger).unwrap();
+                box_hash.verify_stream_hash(&mut other, None, bhp).unwrap();
+            }
         }
 
         // test removing cai store

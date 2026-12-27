@@ -654,7 +654,8 @@ impl BoxHash {
                     group.range_start = bm.range_start;
                     group.range_len = bm.range_len;
                 } else {
-                    group.range_len += bm.range_len;
+                    // boxes can overlap, as a JPEG's restart segments do with its scan
+                    group.range_len = bm.range_start + bm.range_len - group.range_start;
                 }
                 group.names.extend(bm.names);
             }
