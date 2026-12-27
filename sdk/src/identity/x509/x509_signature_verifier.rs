@@ -609,10 +609,13 @@ mod tests {
             "signing certificate trusted"
         );
 
-        // the decoded report carries the full chain (re-encoded from DER, so compared trimmed)
+        // the decoded report carries the full chain (re-encoded from DER, so compared trimmed, and
+        // without the line endings of a checkout on Windows)
         let manifest = reader.active_manifest().unwrap();
         let report: serde_json::Value = manifest.find_assertion("cawg.identity").unwrap();
-        let input_pem = String::from_utf8(cawg_cert_chain).unwrap();
+        let input_pem = String::from_utf8(cawg_cert_chain)
+            .unwrap()
+            .replace("\r\n", "\n");
         let report_pem = report["cert_chain_pem"].as_str().unwrap();
         assert_eq!(report_pem.trim_end(), input_pem.trim_end());
     }

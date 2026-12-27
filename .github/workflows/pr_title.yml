@@ -7,6 +7,8 @@ on:
 jobs:
   title_cc_validation:
     name: Conventional commits validation
+    # [trufo] Our titles start with [trufo].
+    if: github.repository == 'contentauth/c2pa-rs'
     runs-on: ubuntu-latest
 
     steps:
