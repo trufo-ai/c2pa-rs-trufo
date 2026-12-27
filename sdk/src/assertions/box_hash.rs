@@ -603,9 +603,16 @@ impl BoxHash {
             let mut after_c2pa_exclusions: Vec<BoxExclusion> = Vec::new();
 
             let mut is_before_c2pa = true;
+            let mut end = 0;
 
             // collapse map list to minimal set
             for (source_index, bm) in source_bms.into_iter().enumerate() {
+                // a group's hash would cover a box that its names leave out, as a short APP11 segment
+                if bm.range_start > end {
+                    return Err(Error::InvalidAsset("data between the boxes".to_string()));
+                }
+                end = end.max(bm.range_start + bm.range_len);
+
                 if bm.names[0] == "C2PA" {
                     // there should only be 1 collapsed C2PA range
                     if bm.names.len() != 1 {
@@ -654,7 +661,8 @@ impl BoxHash {
                     group.range_start = bm.range_start;
                     group.range_len = bm.range_len;
                 } else {
-                    group.range_len += bm.range_len;
+                    // boxes can overlap, as a JPEG's restart segments do with its scan
+                    group.range_len = bm.range_start + bm.range_len - group.range_start;
                 }
                 group.names.extend(bm.names);
             }
