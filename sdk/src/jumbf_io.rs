@@ -173,9 +173,7 @@ pub fn grouped_box_hash_from_stream<R>(asset_type: &str, input_stream: &mut R) -
 where
     R: Read + Seek + MaybeSend,
 {
-    let registry = default_handler_registry();
-    let box_hash_handler = registry
-        .handler(asset_type)
+    let box_hash_handler = get_assetio_handler(asset_type)
         .and_then(|handler| handler.asset_box_hash_ref())
         .ok_or(Error::UnsupportedType)?;
     let mut box_hash = BoxHash { boxes: Vec::new() };
